@@ -119,9 +119,9 @@ SHOWCASES = (
     Showcase(date(2026, 12, 23), 'Grade VIII', 'Quiz', 'GK Quiz', 'Ms. Alisha'),
     Showcase(date(2026, 12, 11), 'Grade IX', 'Christmas', 'Dance Showcase (Dance to be repeated on 24 Dec Special Assembly)', 'Mr. Akshay'),
     Showcase(date(2026, 11, 13), 'Grade X', "Children's Day", 'Special Assembly', 'Ms. Riya'),
-    Showcase(date(2026, 12, 24), 'Grade 1 - Grade 8', 'Christmas',
-             'Special Assembly — Repeat (Presenting grade to be decided in '
-             'line with the musical showcase and Broadway allocations)',
+    Showcase(date(2026, 12, 24), 'Grade IX', 'Christmas',
+             'Special Assembly — Repeat (Dance Showcase repeated from '
+             '11 Dec)',
              'Ms. Avneet & Ms. Riya'),
 )
 
