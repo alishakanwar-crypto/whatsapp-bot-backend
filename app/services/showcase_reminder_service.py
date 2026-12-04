@@ -116,7 +116,6 @@ SHOWCASES = (
     Showcase(date(2026, 12, 28), 'Grade VIII', 'Speaking Activity - Round 2', 'Speaking Activity - Round 2 (Showcase presentations)', 'Ms. Mansi'),
     Showcase(date(2026, 12, 16), 'Grade VIII', 'Quiz - Prelim Round', 'GK Quiz - Prelim Round', 'Ms. Alisha'),
     Showcase(date(2026, 12, 23), 'Grade VIII', 'Quiz', 'GK Quiz', 'Ms. Alisha'),
-    Showcase(date(2026, 12, 11), 'Grade IX', 'Christmas', 'Dance Showcase', 'Mr. Akshay'),
     Showcase(date(2026, 11, 13), 'Grade X', "Children's Day", 'Special Assembly', 'Ms. Riya'),
     Showcase(date(2026, 12, 24), 'Grade IX', 'Christmas',
              'Special Assembly', 'Respective CTs'),
@@ -166,7 +165,6 @@ SHOWCASE_SLIDES: dict[tuple[date, str, str], str] = {
     (date(2026, 12, 23), 'Grade VII', 'Quiz'): 'slide_r60',
     (date(2026, 12, 9), 'Grade VIII', 'Poem Presentation - Hindi'): 'slide_r63',
     (date(2026, 12, 23), 'Grade VIII', 'Quiz'): 'slide_r65',
-    (date(2026, 12, 11), 'Grade IX', 'Christmas'): 'slide_r69',
     (date(2026, 11, 13), 'Grade X', "Children's Day"): 'slide_r71',
 }
 
