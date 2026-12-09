@@ -105,6 +105,7 @@ SHOWCASES = (
     Showcase(date(2026, 12, 23), 'Grade VI', 'Quiz', 'GK Quiz', 'Ms. Twinkle'),
     Showcase(date(2026, 12, 16), 'Grade VI', 'Poem Presentation - Hindi', '', 'Ms. Shikha'),
     Showcase(date(2026, 12, 7), 'Grade VII', 'Christmas - French', 'Musical Showcase - Christmas French Carol', 'Ms. Twinkle'),
+    Showcase(date(2026, 12, 15), 'Grade VII', 'Christmas - German', 'Musical Showcase - Christmas German Carol', 'Mr. Tarun'),
     Showcase(date(2026, 12, 14), 'Grade VII', 'Speaking Activity - Round 1 - Hindi', 'विद्यालयों में नैतिक शिक्षा (Moral Education) अनिवार्य होनी चाहिए या नहीं', 'Ms. Rashmi'),
     Showcase(date(2026, 12, 16), 'Grade VII', 'Poem Presentation - English', "English Poem Presentation - 'Women: Empowered to Inspire'", 'Ms. Poonam'),
     Showcase(date(2026, 12, 21), 'Grade VII', 'Speaking Activity - Round 2 - Hindi', 'विद्यालयों में नैतिक शिक्षा (Moral Education) अनिवार्य होनी चाहिए या नहीं', 'Ms. Rashmi'),
