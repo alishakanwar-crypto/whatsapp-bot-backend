@@ -149,6 +149,7 @@ class ShowcaseReminderTests(unittest.IsolatedAsyncioTestCase):
                 ("Nursery", date(2026, 12, 22)),
                 ("Grade IV", date(2026, 12, 21)),
                 ("Grade V", date(2026, 12, 22)),
+                ("Grade VII", date(2026, 12, 22)),
                 ("Grade VII", date(2026, 12, 21)),
             ],
         )
@@ -167,7 +168,7 @@ class ShowcaseReminderTests(unittest.IsolatedAsyncioTestCase):
             first = await reminders.send_showcase_slides(now)
             second = await reminders.send_showcase_slides(now)
 
-        self.assertEqual((first, second), (4, 0))
+        self.assertEqual((first, second), (5, 0))
         calls = [call.kwargs for call in send.await_args_list[:first]]
         self.assertEqual(
             {call["template_name"] for call in calls},
@@ -237,7 +238,7 @@ class ShowcaseReminderTests(unittest.IsolatedAsyncioTestCase):
                 datetime(2026, 12, 20, 9, 5, tzinfo=reminders.IST)
             )
 
-        self.assertEqual(sent, 4)
+        self.assertEqual(sent, 5)
 
     async def test_sends_one_template_and_deduplicates_event_date(self):
         send = AsyncMock(return_value=True)
