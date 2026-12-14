@@ -16,7 +16,7 @@ SHOWCASE_REMINDER_PHONES = tuple(
     phone.strip()
     for phone in os.environ.get(
         "SHOWCASE_REMINDER_PHONES",
-        f"{os.environ.get('SHOWCASE_REMINDER_PHONE', '918076455224')},919599488106",
+        os.environ.get("SHOWCASE_REMINDER_PHONE", "918076455224"),
     ).split(",")
     if phone.strip()
 )
