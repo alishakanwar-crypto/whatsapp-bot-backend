@@ -62,7 +62,7 @@ SHOWCASES = (
     Showcase(date(2026, 11, 12), 'Prep', "Children's Day", 'Dance Showcase', 'Mr. Akshay'),
     Showcase(date(2026, 11, 18), 'Prep', 'Speaking Activity', 'Speaking Activity - Fancy Dress Competition (Community Helpers)', 'Respective CTs'),
     Showcase(date(2026, 11, 23), 'Prep', 'Guru Nanak Jayanti', 'Musical Showcase: Ek Satnam Waheguru', 'Respective CTs'),
-    Showcase(date(2026, 12, 19), 'Prep', 'Broadway', 'Christmas Carols/Characterwalk', 'Respective CTs'),
+    Showcase(date(2026, 12, 23), 'Prep', 'Christmas', 'Christmas Carols', 'Respective CTs'),
     Showcase(date(2026, 12, 29), 'Prep', 'A World Without Water & Air', 'Speaking Competition', 'Respective CTs'),
     Showcase(date(2026, 11, 5), 'Grade I', 'Diwali', 'Musical Showcase: Lighting Up the World', 'Respective CTs'),
     Showcase(date(2026, 11, 13), 'Grade I', "Children's Day", 'Dance Showcase', 'Mr. Akshay'),
@@ -125,7 +125,7 @@ SHOWCASES = (
 
 # The reference slide each non-musical showcase projects on the day, hosted
 # under /static/showcase_slides. Keyed by date + class + theme because a class
-# can present twice on one day (Prep's 19 December carols and speaking round).
+# can present twice on one day (e.g. a showcase and a quiz round).
 # Musical showcases are deliberately absent: Alisha wants slides only for the
 # items teachers have to prepare a slide for.
 SHOWCASE_SLIDES: dict[tuple[date, str, str], str] = {
@@ -135,7 +135,7 @@ SHOWCASE_SLIDES: dict[tuple[date, str, str], str] = {
     (date(2026, 12, 22), 'Nursery', 'Little Promises - Big Changes'): 'slide_r06',
     (date(2026, 11, 12), 'Prep', "Children's Day"): 'slide_r08',
     (date(2026, 11, 18), 'Prep', 'Speaking Activity'): 'slide_r09',
-    (date(2026, 12, 19), 'Prep', 'Broadway'): 'slide_r11',
+    (date(2026, 12, 23), 'Prep', 'Christmas'): 'slide_r11',
     (date(2026, 12, 29), 'Prep', 'A World Without Water & Air'): 'slide_r12',
     (date(2026, 11, 13), 'Grade I', "Children's Day"): 'slide_g1_dance',
     (date(2026, 11, 16), 'Grade I', 'Hindi Speaking Competition'): 'slide_r15',
