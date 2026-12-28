@@ -60,6 +60,9 @@ def _get(url: str) -> tuple[str, bytes, str]:
         if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
             url = urljoin(url, r.headers["location"])
             continue
+        if r.status_code == 403 and r.headers.get("cf-mitigated") == "challenge":
+            raise ImportError_("This site blocks the school server from opening its pages. Open the worksheet in your browser, "
+                               "take a screenshot (or print it to PDF) and upload that instead.")
         if r.status_code in (401, 403):
             raise ImportError_("That site needs a login, so it can't be read from the link. Download the worksheet as a PDF or take a screenshot and upload it instead.")
         if r.status_code >= 400:
