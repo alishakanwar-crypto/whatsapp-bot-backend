@@ -50,6 +50,32 @@ def test_mark_accepts_variants_and_gives_part_credit():
     assert res[2]["correct"] == ["6", "1"]
 
 
+@pytest.mark.parametrize("given,key,ok", [
+    ("EVAPORATION", "evaporation", True), ("evaporaton", "Evaporation", True), ("the Evaporation", "evaporation", True),
+    ("by evaporation", "evaporation", True), ("Jupitar", "Jupiter", True), ("leaf", "leaves", True),
+    ("water vapour", "Water Vapor", True), ("Mahatma gandhi", "Mahatma Gandhi", True),
+    ("not evaporation", "evaporation", False), ("condensation", "evaporation", False), ("went", "want", False),
+    ("Indira Gandhi", "Mahatma Gandhi", False), ("gandhi", "Mahatma Gandhi", False), ("1947", "1948", False),
+    ("the sun is a star and the moon is not", "sun", False),
+    ("South Pole", "North Pole", False), ("can't swim", "can swim", False), ("can swim", "can't swim", False),
+    ("liquid to solid", "solid to liquid", False), ("x-y", "x+y", False), ("a - b", "a + b", False),
+    ("Water cycle", "water-cycle", True), ("solid to liquid", "Solid to Liquid", True),
+    ("evaporation" * 50, "evaporation", False),
+])
+def test_short_answers_accept_close_matches(given, key, ok):
+    assert lw.mark_one({"type": "short", "answer": [key, "other"]}, given)[0] == float(ok)
+
+
+def test_every_typed_answer_ignores_case():
+    s = lw.clean_sheet({"questions": [
+        {"type": "fill", "q": "The sun ___ in the east.", "answer": [["rises"]]},
+        {"type": "match", "q": "Match", "pairs": [["Dog", "Puppy"], ["Cat", "Kitten"]]},
+        {"type": "short", "q": "Red planet?", "answer": ["Mars"]}]})
+    _, score = lw.mark(s, {"0": ["RISES"], "1": ["puppy", "KITTEN"], "2": "mARS"})
+    assert score == 3
+    assert lw.mark_one(s["questions"][0], ["rise"])[0] == 0
+
+
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     import aiosqlite
