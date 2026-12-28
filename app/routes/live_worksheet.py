@@ -170,7 +170,7 @@ def _alts(v) -> list[str]:
     if isinstance(v, (list, tuple)):
         items = v
     else:
-        items = str(v or "").split("/")
+        items = re.split(r"\s+/\s+", str(v or ""))
     out = [_s(x, 200) for x in items if _s(x, 200)]
     return out[:12]
 
