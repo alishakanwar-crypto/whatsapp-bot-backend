@@ -57,6 +57,10 @@ def test_mark_accepts_variants_and_gives_part_credit():
     ("not evaporation", "evaporation", False), ("condensation", "evaporation", False), ("went", "want", False),
     ("Indira Gandhi", "Mahatma Gandhi", False), ("gandhi", "Mahatma Gandhi", False), ("1947", "1948", False),
     ("the sun is a star and the moon is not", "sun", False),
+    ("South Pole", "North Pole", False), ("can't swim", "can swim", False), ("can swim", "can't swim", False),
+    ("liquid to solid", "solid to liquid", False), ("x-y", "x+y", False), ("a - b", "a + b", False),
+    ("Water cycle", "water-cycle", True), ("solid to liquid", "Solid to Liquid", True),
+    ("evaporation" * 50, "evaporation", False),
 ])
 def test_short_answers_accept_close_matches(given, key, ok):
     assert lw.mark_one({"type": "short", "answer": [key, "other"]}, given)[0] == float(ok)

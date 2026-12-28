@@ -526,28 +526,32 @@ def _edits(x: str, y: str) -> int:
 
 def _near(x: str, y: str) -> bool:
     n = len(y)
-    return _edits(x, y) <= (0 if n <= 4 else 1 if n <= 7 else 2)
+    k = 0 if n <= 4 else 1 if n <= 7 else 2
+    return abs(len(x) - n) <= k and _edits(x, y) <= k
+
+
+_MATHS = re.compile(r"[+*/=<>^%\u00d7\u00f7]|(?:^|[^a-z])[a-z]\s*-|-\s*[a-z](?:[^a-z]|$)")
 
 
 def close_enough(a, key) -> bool:
-    """One-word/short answers: ignore case, a/an/the, plurals and small spelling slips;
-    a couple of extra words are fine as long as every key word is there and none negates it."""
-    if norm(a) and norm(a) == norm(key):
+    """One-word/short answers: ignore case, a/an/the, plurals and small spelling slips per word.
+    Key words must appear in order; up to two extra words are fine unless they negate the key."""
+    na, nk = norm(a), norm(key)
+    if na and na == nk:
         return True
-    if re.search(r"\d", norm(a) + norm(key)) or not re.search(r"[a-z]", norm(key)):
+    if len(na) > 120 or re.search(r"\d", na + nk) or _MATHS.search(na + " " + nk) or not re.search(r"[a-z]", nk):
         return False
     got, want = _words(a), _words(key)
-    if not got or not want:
+    if not got or not want or _NOT & set(got) != _NOT & set(want):
         return False
-    if _near(" ".join(got), " ".join(want)):
-        return True
-    left = list(got)
+    i = 0
     for w in want:
-        hit = next((g for g in left if _near(g, w)), None)
-        if hit is None:
+        while i < len(got) and not _near(got[i], w):
+            i += 1
+        if i == len(got):
             return False
-        left.remove(hit)
-    return len(left) <= 2 and not _NOT & set(left)
+        i += 1
+    return len(got) - len(want) <= 2
 
 
 def mark_one(q: dict, a) -> tuple[float, object]:
