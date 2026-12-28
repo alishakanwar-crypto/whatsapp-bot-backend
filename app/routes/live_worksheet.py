@@ -37,7 +37,8 @@ LOCAL_ORIGIN = re.compile(r"^http://(?:localhost|127\.0\.0\.1)(?::\d+)?$")
 MAX_SHEET = 4_000_000
 MAX_TEXT = 60_000
 MAX_Q = 60
-TYPES = ("mcq", "tf", "fill", "match", "short")
+TYPES = ("mcq", "tf", "fill", "match", "short", "multi", "order", "bank", "sort", "label", "cross")
+AI_TYPES = ("mcq", "tf", "fill", "match", "short", "multi", "order", "bank", "sort", "cross")
 STATUSES = ("submitted", "approved", "changes")
 IST = timezone(timedelta(hours=5, minutes=30))
 CONVERT_MODELS = ("gpt-4.1", "gpt-4o")
@@ -56,8 +57,15 @@ Each question is one of:
 - {"type":"fill","q":"sentence with ___ for each blank","answer":[["word","accepted variant"], ["second blank"]]}
 - {"type":"match","q":"instruction","pairs":[["left","right"], ...]}   3 to 8 pairs, each left matched to its right
 - {"type":"short","q":"question needing a one-word or short answer","answer":["answer","accepted variant"]}
+- {"type":"multi","q":"question","options":["..","..",".."],"answer":[0,2]}   more than one correct option; answer = indexes
+- {"type":"order","q":"instruction","items":["first","second","third"]}   items in the CORRECT order (students get them shuffled)
+- {"type":"bank","q":"passage with ___ for each blank","answer":[["word"],["word"]],"extra":["box words that fit no blank"]}
+- {"type":"sort","q":"instruction","groups":[{"name":"Solid","items":["dice","spoon"]},{"name":"Liquid","items":["water"]}]}
+- {"type":"cross","q":"Solve the crossword.","words":[{"word":"MERCURY","clue":"Planet closest to the Sun"}]}
 Optional on any question: "img": n (the [IMAGE n] the question uses), "section": "heading it falls under",
-"ai": true when YOU worked out the answer because the teacher gave no answer key for it.
+"ai": true when YOU worked out the answer because the teacher gave no answer key for it,
+"why": one short sentence (max 20 words, simple for the grade) explaining the answer, shown to the
+student after answering. Use the teacher's explanation when the worksheet gives one.
 
 Rules:
 - Keep every question, option and word exactly as the teacher wrote it; fix nothing, add nothing,
@@ -68,6 +76,11 @@ Rules:
   in the teacher's order.
 - Other blanks, gaps and "____" lines become fill. One "___" per blank in "q".
 - True/False, Yes/No become tf. "Match the following" columns become one match question.
+- "Tick all that apply"/"which of these are ..." with more than one correct option become multi.
+- "Arrange in order", "put in sequence", "number the steps" become order.
+- Blanks to fill "using words from the box" become bank; box words not used go in "extra".
+- "Classify", "sort", "put into the correct column/group", tables with group headings to fill become sort.
+- A crossword with clues becomes cross: one entry per answer word (letters only) with its clue.
 - One-word/very short answers become short. Long answers (explain, describe, write a paragraph,
   draw) cannot be auto-marked: leave them out and list them in "notes".
 - Use the teacher's answer key when given. If none, answer correctly yourself and set "ai": true.
@@ -86,7 +99,10 @@ Flag only real problems a student would hit:
 - an MCQ whose correct option is missing, or two options that are the same;
 - a fill/short answer that would mark a correct student answer wrong (missing a common variant);
 - match pairs that are wrongly paired or could pair more than one way;
-- spelling, grammar or punctuation mistakes in the question, options or answers;
+- order items in the wrong order; sort items in the wrong group or fitting two groups;
+- a crossword word that does not fit its clue; a label answer that names the wrong part;
+- an explanation ("why") that is wrong or does not match the answer;
+- spelling, grammar or punctuation mistakes in the question, options, answers or explanation;
 - a question that is unclear, gives away its answer, or is above/below the stated grade.
 Do not flag style preferences or things that are fine. Each issue: one short sentence in plain
 English that says what is wrong and the fix, e.g. 'Answer should be "runs", not "run".'
@@ -202,10 +218,173 @@ def _alts(v) -> list[str]:
     return out[:12]
 
 
+def _uniq(items, n: int, cap: int) -> list[str]:
+    out, seen = [], set()
+    for x in items or []:
+        x = _s(x, n)
+        if x and norm(x) not in seen:
+            seen.add(norm(x))
+            out.append(x)
+    return out[:cap]
+
+
+def _letters(v) -> str:
+    return re.sub(r"[^A-Z]", "", unicodedata.normalize("NFKD", str(v or "")).upper())
+
+
+def _clean_new(t: str, q: dict, c: dict) -> bool:
+    """Fill c for the newer question types; False when the question is incomplete."""
+    if t == "multi":
+        opts = [_s(o, 400) for o in (q.get("options") or []) if _s(o, 400)][:8]
+        ans = q.get("answer") if isinstance(q.get("answer"), list) else []
+        idx = sorted({int(a) for a in ans if isinstance(a, (int, float, str)) and str(a).lstrip("-").isdigit()
+                      and 0 <= int(a) < len(opts)})
+        if len(opts) < 2 or not idx:
+            return False
+        c.update(options=opts, answer=idx)
+    elif t == "order":
+        items = _uniq(q.get("items"), 300, 10)
+        if len(items) < 2:
+            return False
+        c["items"] = items
+    elif t == "bank":
+        c["q"] = re.sub(r"_{3,}", "___", c["q"])
+        if "___" not in c["q"]:
+            c["q"] += " ___"
+        n = c["q"].count("___")
+        ans = q.get("answer") or []
+        if not isinstance(ans, list):
+            ans = [ans]
+        blanks = [_alts(a) for a in ans][:n]
+        if len(blanks) < n or not all(blanks):
+            return False
+        used = {norm(b[0]) for b in blanks}
+        c.update(answer=blanks, extra=[x for x in _uniq(q.get("extra"), 100, 10) if norm(x) not in used])
+    elif t == "sort":
+        groups, seen = [], set()
+        for g in (q.get("groups") or [])[:6]:
+            if not isinstance(g, dict) or not _s(g.get("name"), 100):
+                continue
+            items = [x for x in _uniq(g.get("items"), 100, 20) if norm(x) not in seen]
+            seen.update(norm(x) for x in items)
+            groups.append({"name": _s(g.get("name"), 100), "items": items})
+        if len(groups) < 2 or sum(len(g["items"]) for g in groups) < 2 or len(seen) > 30:
+            return False
+        c["groups"] = groups
+    elif t == "label":
+        labels = []
+        for lb in (q.get("labels") or [])[:15]:
+            if not isinstance(lb, dict):
+                continue
+            try:
+                x, y = float(lb.get("x")), float(lb.get("y"))
+            except (TypeError, ValueError):
+                continue
+            alts = _alts(lb.get("answer"))
+            if alts and 0 <= x <= 100 and 0 <= y <= 100:
+                labels.append({"x": round(x, 1), "y": round(y, 1), "answer": alts})
+        if not c.get("img") or not labels:
+            return False
+        c["labels"] = labels
+    elif t == "cross":
+        words, seen = [], set()
+        for w in (q.get("words") or [])[:15]:
+            if not isinstance(w, dict):
+                continue
+            word, clue = _letters(w.get("word")), _s(w.get("clue"), 300)
+            if 2 <= len(word) <= 15 and clue and word not in seen:
+                seen.add(word)
+                words.append({"word": word, "clue": clue})
+        if len(words) < 2:
+            return False
+        c.update(words=words, grid=build_crossword(words))
+    return True
+
+
+def build_crossword(words: list[dict]) -> dict:
+    """Lay the words out on a grid, crossing them where letters allow. Deterministic."""
+    cells: dict[tuple[int, int], list] = {}
+    placed: list[tuple[int, int, int, str]] = []
+    step = {"A": (0, 1), "D": (1, 0)}
+
+    def crossings(w, r, c, d):
+        dr, dc = step[d]
+        if (r - dr, c - dc) in cells or (r + dr * len(w), c + dc * len(w)) in cells:
+            return -1
+        n = 0
+        for i, ch in enumerate(w):
+            rr, cc = r + dr * i, c + dc * i
+            cell = cells.get((rr, cc))
+            if cell:
+                if cell[0] != ch or d in cell[1]:
+                    return -1
+                n += 1
+            elif (rr + dc, cc + dr) in cells or (rr - dc, cc - dr) in cells:
+                return -1
+        return n
+
+    def area(w, r, c, d):
+        dr, dc = step[d]
+        rs = [k[0] for k in cells] + [r, r + dr * (len(w) - 1)]
+        cs = [k[1] for k in cells] + [c, c + dc * (len(w) - 1)]
+        return (max(rs) - min(rs) + 1) * (max(cs) - min(cs) + 1), max(max(rs) - min(rs), max(cs) - min(cs))
+
+    order = sorted(range(len(words)), key=lambda i: (-len(words[i]["word"]), i))
+    for i in order:
+        w = words[i]["word"]
+        best = None
+        if not cells:
+            best = (0, 0, "A")
+        else:
+            cands = []
+            for (r0, c0), (ch, _) in sorted(cells.items()):
+                for k, wc in enumerate(w):
+                    if wc != ch:
+                        continue
+                    for d in ("A", "D"):
+                        dr, dc = step[d]
+                        r, c = r0 - dr * k, c0 - dc * k
+                        n = crossings(w, r, c, d)
+                        if n > 0:
+                            a, side = area(w, r, c, d)
+                            cands.append((-n, side, a, r, c, d))
+            if not cands:
+                rs = [k[0] for k in cells]
+                cs = [k[1] for k in cells]
+                for r in range(min(rs) - 2, max(rs) + 3):
+                    for c in range(min(cs) - len(w) - 1, max(cs) + 3):
+                        for d in ("A", "D"):
+                            if crossings(w, r, c, d) == 0:
+                                a, side = area(w, r, c, d)
+                                cands.append((0, side, a, r, c, d))
+            if cands:
+                best = min(cands)[3:]
+        if best is None:
+            continue
+        r, c, d = best
+        dr, dc = step[d]
+        for k, ch in enumerate(w):
+            cell = cells.setdefault((r + dr * k, c + dc * k), [ch, set()])
+            cell[1].add(d)
+        placed.append((i, r, c, d))
+    r0 = min(k[0] for k in cells)
+    c0 = min(k[1] for k in cells)
+    starts = sorted({(r - r0, c - c0) for _, r, c, _ in placed})
+    num = {p: n + 1 for n, p in enumerate(starts)}
+    entries = []
+    for i, r, c, d in sorted(placed, key=lambda p: (p[3], num[(p[1] - r0, p[2] - c0)])):
+        rr, cc = r - r0, c - c0
+        entries.append({"num": num[(rr, cc)], "dir": d, "r": rr, "c": cc, "len": len(words[i]["word"]),
+                        "clue": words[i]["clue"], "word": words[i]["word"]})
+    return {"rows": max(k[0] for k in cells) - r0 + 1, "cols": max(k[1] for k in cells) - c0 + 1,
+            "entries": entries}
+
+
 def clean_sheet(raw: dict) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("bad sheet")
     meta = {k: _s(raw.get(k), 300) for k in ("title", "grade", "subject", "topic", "teacher", "concept", "chapter", "instructions")}
+    meta["feedback"] = "end" if raw.get("feedback") == "end" else "each"
     qs = []
     for q in (raw.get("questions") or [])[:MAX_Q]:
         if not isinstance(q, dict) or q.get("type") not in TYPES:
@@ -252,11 +431,25 @@ def clean_sheet(raw: dict) -> dict:
             if not alts:
                 continue
             c["answer"] = alts
+        elif not _clean_new(t, q, c):
+            continue
+        why = _s(q.get("why"), 400)
+        if why:
+            c["why"] = why
         qs.append(c)
     if not qs:
         raise ValueError("no questions")
     meta["questions"] = qs
     return meta
+
+
+def _mixed(items: list, rnd: random.Random) -> list:
+    out = list(items)
+    for _ in range(5):
+        rnd.shuffle(out)
+        if len(out) < 2 or out != list(items):
+            break
+    return out
 
 
 def student_view(sheet: dict, sid: str) -> dict:
@@ -276,6 +469,23 @@ def student_view(sheet: dict, sid: str) -> dict:
             right = [p[1] for p in q["pairs"]]
             rnd.shuffle(right)
             v["right"] = right
+        elif q["type"] == "multi":
+            v["options"] = q["options"]
+        elif q["type"] == "order":
+            v["items"] = _mixed(q["items"], rnd)
+        elif q["type"] == "bank":
+            v["blanks"] = len(q["answer"])
+            v["bank"] = _mixed([a[0] for a in q["answer"]] + q.get("extra", []), rnd)
+        elif q["type"] == "sort":
+            v["groups"] = [g["name"] for g in q["groups"]]
+            v["bank"] = _mixed([x for g in q["groups"] for x in g["items"]], rnd)
+        elif q["type"] == "label":
+            v["spots"] = [{"x": lb["x"], "y": lb["y"]} for lb in q["labels"]]
+            v["bank"] = _mixed([lb["answer"][0] for lb in q["labels"]], rnd)
+        elif q["type"] == "cross":
+            g = q["grid"]
+            v["grid"] = {"rows": g["rows"], "cols": g["cols"],
+                         "entries": [{k: e[k] for k in ("num", "dir", "r", "c", "len", "clue")} for e in g["entries"]]}
         qs.append(v)
     out["questions"] = qs
     return out
@@ -303,16 +513,50 @@ def mark_one(q: dict, a) -> tuple[float, object]:
         return right / len(q["pairs"]), [p[1] for p in q["pairs"]]
     if t == "short":
         return float(bool(norm(a)) and norm(a) in {norm(x) for x in q["answer"]}), q["answer"][0]
+    if t == "multi":
+        a = a if isinstance(a, list) else []
+        picked = {int(x) for x in a if isinstance(x, (int, float)) and not isinstance(x, bool)}
+        good = set(q["answer"])
+        return max(0.0, (len(picked & good) - len(picked - good)) / len(good)), q["answer"]
+    if t == "order":
+        a = a if isinstance(a, list) else []
+        right = sum(1 for i, x in enumerate(q["items"]) if i < len(a) and norm(a[i]) == norm(x))
+        return right / len(q["items"]), q["items"]
+    if t in ("bank", "label"):
+        keys = q["answer"] if t == "bank" else [lb["answer"] for lb in q["labels"]]
+        a = a if isinstance(a, list) else []
+        right = sum(1 for i, alts in enumerate(keys)
+                    if i < len(a) and norm(a[i]) and norm(a[i]) in {norm(x) for x in alts})
+        return right / len(keys), [alts[0] for alts in keys]
+    if t == "sort":
+        a = {norm(k): norm(v) for k, v in a.items()} if isinstance(a, dict) else {}
+        items = [(norm(x), norm(g["name"])) for g in q["groups"] for x in g["items"]]
+        right = sum(1 for x, g in items if a.get(x) == g)
+        return right / len(items), {g["name"]: g["items"] for g in q["groups"]}
+    if t == "cross":
+        a = a if isinstance(a, list) else []
+        es = q["grid"]["entries"]
+        right = sum(1 for i, e in enumerate(es) if i < len(a) and _letters(a[i]) == e["word"])
+        return right / len(es), [e["word"] for e in es]
     return 0.0, None
 
 
-def mark(sheet: dict, answers: dict) -> tuple[list[dict], float]:
+def mark(sheet: dict, answers: dict, tries: dict | None = None) -> tuple[list[dict], float]:
+    """A question answered right only on the second try earns half."""
     res, total = [], 0.0
+    tries = tries if isinstance(tries, dict) else {}
     for i, q in enumerate(sheet["questions"]):
         f, correct = mark_one(q, answers.get(str(i)))
-        f = round(f, 2)
+        try:
+            second = int(tries.get(str(i)) or 0) >= 2
+        except (TypeError, ValueError):
+            second = False
+        f = round(f * (0.5 if second else 1), 2)
         total += f
-        res.append({"n": i, "score": f, "correct": correct})
+        r = {"n": i, "score": f, "correct": correct}
+        if q.get("why"):
+            r["why"] = q["why"]
+        res.append(r)
     return res, round(total, 2)
 
 
@@ -395,9 +639,9 @@ async def lw_convert(request: Request):
         return _err("ChatGPT could not be reached. Please try again.", 502)
     qs = []
     for q in (out.get("questions") or [])[:MAX_Q]:
-        if not isinstance(q, dict) or q.get("type") not in TYPES:
+        if not isinstance(q, dict) or q.get("type") not in AI_TYPES:
             continue
-        if q["type"] == "fill" and isinstance(q.get("answer"), list):
+        if q["type"] in ("fill", "bank") and isinstance(q.get("answer"), list):
             q["answer"] = [a if isinstance(a, list) else _alts(a) for a in q["answer"]]
         qs.append(q)
     return {
@@ -411,9 +655,15 @@ def _for_check(sheet: dict) -> dict:
     meta = {k: sheet.get(k, "") for k in ("title", "grade", "subject", "topic", "instructions")}
     qs = []
     for i, q in enumerate(sheet["questions"], 1):
-        v = {k: q[k] for k in ("type", "q", "options", "answer", "pairs") if k in q}
+        v = {k: q[k] for k in ("type", "q", "options", "answer", "pairs", "items", "extra", "groups", "why") if k in q}
         if q.get("type") == "mcq":
             v["answer"] = q["options"][q["answer"]]
+        if q.get("type") == "multi":
+            v["answer"] = [q["options"][k] for k in q["answer"]]
+        if q.get("type") == "label":
+            v["labels"] = [lb["answer"] for lb in q["labels"]]
+        if q.get("type") == "cross":
+            v["words"] = q["words"]
         if q.get("img"):
             v["has_picture"] = True
         qs.append({"n": i, **v})
@@ -593,7 +843,7 @@ async def lw_submit(sid: str, request: Request):
         return _err("Please type your name.", 400)
     answers = data.get("answers") if isinstance(data.get("answers"), dict) else {}
     sheet = json.loads(row["data"])
-    res, score = mark(sheet, answers)
+    res, score = mark(sheet, answers, data.get("tries"))
     total = len(sheet["questions"])
     if not preview:
         cls, sec, now = _s(data.get("cls"), 20), _s(data.get("section"), 10), _now()
@@ -610,6 +860,39 @@ async def lw_submit(sid: str, request: Request):
                                                      "score": score, "total": total,
                                                      "marks": [r["score"] for r in res]}))
     return {"score": score, "total": total, "results": res, "preview": preview}
+
+
+@router.post("/api/lw/sheets/{sid}/check")
+async def lw_check(sid: str, request: Request):
+    """Instant feedback on one question. The answer is shown only once it is right or on the last try."""
+    if not _origin_ok(request):
+        return _err("Please open the worksheet from the school link.", 403)
+    if not _rate_ok(_ip(request), 120):
+        return _err("Too many checks in a minute. Please wait a moment.", 429)
+    data = await _body(request, 50_000)
+    if data is None:
+        return _err("Bad request.", 400)
+    row = await _load(sid)
+    if row is None:
+        return _err("This worksheet link is not valid.", 404)
+    preview = bool(data.get("key")) and _can_edit(row, _s(data.get("key"), 80))
+    if row["status"] != "approved" and not preview:
+        return _err("This worksheet is still being checked.", 423)
+    sheet = json.loads(row["data"])
+    try:
+        n = int(data.get("n"))
+    except (TypeError, ValueError):
+        n = -1
+    if not 0 <= n < len(sheet["questions"]):
+        return _err("Bad request.", 400)
+    q = sheet["questions"][n]
+    f, correct = mark_one(q, data.get("answer"))
+    out = {"score": round(f, 2)}
+    if f >= 1 or data.get("final"):
+        out["correct"] = correct
+        if q.get("why"):
+            out["why"] = q["why"]
+    return out
 
 
 async def _to_sheet(sid: str, sheet: dict, rec: dict):
