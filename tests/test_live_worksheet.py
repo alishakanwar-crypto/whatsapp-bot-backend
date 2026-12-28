@@ -139,6 +139,7 @@ def test_reviewer_emailed_on_submit_not_on_reviewer_edit(client, monkeypatch):
 
     import app.services.email_service as es
     monkeypatch.setattr(es, "send_email_async", fake_send)
+    monkeypatch.setenv("LW_SMTP_PASSWORD", "app-pw")
     sheet = {**SHEET, "teacher": "Ms. Shikha"}
     r = client.post("/api/lw/sheets", json={"sheet": sheet}).json()
     client.post("/api/lw/sheets", json={"id": r["id"], "key": r["key"], "sheet": sheet})
@@ -147,6 +148,23 @@ def test_reviewer_emailed_on_submit_not_on_reviewer_edit(client, monkeypatch):
     assert sent[0][0] == "alisha.kanwar@ppischool.in"
     assert sent[0][1].startswith("New worksheet to review") and sent[1][1].startswith("Updated")
     assert "Ms. Shikha" in sent[0][2] and "worksheet-review.html?key=rev-key" in sent[0][2]
+
+
+def test_reviewer_email_sent_from_alisha_as_devin_never_info(client, monkeypatch):
+    sent = []
+
+    async def fake_send(to, subject, body, **kw):
+        sent.append(kw)
+        return True
+
+    import app.services.email_service as es
+    monkeypatch.setattr(es, "send_email_async", fake_send)
+    monkeypatch.delenv("LW_SMTP_PASSWORD", raising=False)
+    client.post("/api/lw/sheets", json={"sheet": SHEET})
+    assert sent == []
+    monkeypatch.setenv("LW_SMTP_PASSWORD", "app-pw")
+    client.post("/api/lw/sheets", json={"sheet": SHEET})
+    assert sent == [{"sender_name": "Devin", "smtp_user": "alisha.kanwar@ppischool.in", "smtp_password": "app-pw"}]
 
 
 def test_review_mail_subject_is_one_line():
