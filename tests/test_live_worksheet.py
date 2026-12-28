@@ -41,6 +41,8 @@ def test_mark_accepts_variants_and_gives_part_credit():
     res, score = lw.mark(s, {"0": 1, "1": True, "2": [" Six. ", "2"], "3": ["0.5", "0.75", "0.25"], "4": "new  delhi"})
     assert [r["score"] for r in res] == [1.0, 1.0, 0.5, 0.33, 1.0]
     assert score == 3.83
+    assert lw.mark_one({"type": "short", "answer": [".5"]}, "5")[0] == 0
+    assert lw.mark_one({"type": "short", "answer": ["?"]}, "")[0] == 0
     assert res[2]["correct"] == ["6", "1"]
 
 
@@ -66,6 +68,7 @@ def client(tmp_path, monkeypatch):
 def test_full_flow_review_attempt_results(client):
     r = client.post("/api/lw/sheets", json={"sheet": SHEET}).json()
     sid, key = r["id"], r["key"]
+    assert sid == sid.lower()
     assert r["status"] == "submitted"
     assert client.get(f"/api/lw/sheets/{sid}").status_code == 423
     # teacher preview works before approval and is not stored
@@ -83,6 +86,7 @@ def test_full_flow_review_attempt_results(client):
     assert [q["pct"] for q in res["questions"]][:3] == [50, 100, 0]
     assert client.get(f"/api/lw/sheets/{sid}/results", params={"key": "x"}).status_code == 403
     lst = client.get("/api/lw/review", params={"key": "rev-key"}).json()["sheets"]
+    assert client.post(f"/api/lw/sheets/{sid}/review", json={"key": "rev-key", "status": "approved", "updated_at": "old"}).status_code == 409
     assert lst[0]["id"] == sid and lst[0]["attempts"] == 2
     # a teacher edit sends it back for review; a reviewer edit keeps the status
     assert client.post("/api/lw/sheets", json={"id": sid, "key": key, "sheet": SHEET}).json()["status"] == "submitted"

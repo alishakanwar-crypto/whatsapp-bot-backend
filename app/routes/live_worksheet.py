@@ -111,6 +111,11 @@ def _now() -> str:
     return datetime.now(IST).strftime("%Y-%m-%d %H:%M")
 
 
+def new_id() -> str:
+    # LowercaseURLMiddleware lowercases every path, so ids must be lowercase
+    return "".join(secrets.choice("abcdefghijkmnpqrstuvwxyz23456789") for _ in range(10))
+
+
 def review_key() -> str:
     return os.getenv("LW_REVIEW_KEY", "")
 
@@ -158,7 +163,7 @@ def norm(v) -> str:
     t = unicodedata.normalize("NFKC", str(v or "")).lower()
     t = t.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"')
     t = re.sub(r"\s+", " ", t).strip()
-    return t.strip(" .,;:!?\"'")
+    return t.rstrip(" .,;:!?").strip(" \"'")
 
 
 def _alts(v) -> list[str]:
@@ -263,14 +268,14 @@ def mark_one(q: dict, a) -> tuple[float, object]:
     if t == "fill":
         a = a if isinstance(a, list) else []
         right = sum(1 for i, alts in enumerate(q["answer"])
-                    if i < len(a) and norm(a[i]) in {norm(x) for x in alts})
+                    if i < len(a) and norm(a[i]) and norm(a[i]) in {norm(x) for x in alts})
         return right / len(q["answer"]), [alts[0] for alts in q["answer"]]
     if t == "match":
         a = a if isinstance(a, list) else []
         right = sum(1 for i, p in enumerate(q["pairs"]) if i < len(a) and norm(a[i]) == norm(p[1]))
         return right / len(q["pairs"]), [p[1] for p in q["pairs"]]
     if t == "short":
-        return float(norm(a) in {norm(x) for x in q["answer"]}), q["answer"][0]
+        return float(bool(norm(a)) and norm(a) in {norm(x) for x in q["answer"]}), q["answer"][0]
     return 0.0, None
 
 
@@ -406,7 +411,7 @@ async def lw_save(request: Request):
                              (json.dumps(sheet, ensure_ascii=False), status, now, sid))
             key = row["edit_key"] if not reviewer else key
         else:
-            sid, key, status = secrets.token_urlsafe(6), secrets.token_urlsafe(18), "submitted"
+            sid, key, status = new_id(), secrets.token_urlsafe(18), "submitted"
             await db.execute(
                 "INSERT INTO lw_sheets (id, edit_key, data, status, comment, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
                 (sid, key, json.dumps(sheet, ensure_ascii=False), status, "", now, now))
@@ -557,8 +562,13 @@ async def lw_review(sid: str, request: Request):
     status = _s(data.get("status"), 20)
     if status not in STATUSES:
         return _err("Bad status.", 400)
+    seen = _s(data.get("updated_at"), 40)
     db = await _db()
     try:
+        cur = await db.execute("SELECT updated_at FROM lw_sheets WHERE id = ?", (sid,))
+        row = await cur.fetchone()
+        if row is not None and seen and seen != row["updated_at"]:
+            return _err("The teacher changed this worksheet after you opened the list. Refresh and check it again.", 409)
         cur = await db.execute("UPDATE lw_sheets SET status = ?, comment = ? WHERE id = ?",
                                (status, _s(data.get("comment"), 2000), sid))
         await db.commit()
