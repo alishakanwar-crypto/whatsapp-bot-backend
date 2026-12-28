@@ -128,3 +128,27 @@ def test_self_check_flags_reach_teacher_and_reviewer_not_students(client, monkey
     assert client.get(f"/api/lw/sheets/{r['id']}", params={"key": r["key"]}).json()["sheet"]["check"]["flags"]
     client.post(f"/api/lw/sheets/{r['id']}/review", json={"key": "rev-key", "status": "approved"})
     assert "check" not in client.get(f"/api/lw/sheets/{r['id']}").json()["sheet"]
+
+
+def test_reviewer_emailed_on_submit_not_on_reviewer_edit(client, monkeypatch):
+    sent = []
+
+    async def fake_send(to, subject, body, **kw):
+        sent.append((to, subject, body))
+        return True
+
+    import app.services.email_service as es
+    monkeypatch.setattr(es, "send_email_async", fake_send)
+    sheet = {**SHEET, "teacher": "Ms. Shikha"}
+    r = client.post("/api/lw/sheets", json={"sheet": sheet}).json()
+    client.post("/api/lw/sheets", json={"id": r["id"], "key": r["key"], "sheet": sheet})
+    client.post("/api/lw/sheets", json={"id": r["id"], "key": "rev-key", "sheet": sheet})
+    assert len(sent) == 2
+    assert sent[0][0] == "alisha.kanwar@ppischool.in"
+    assert sent[0][1].startswith("New worksheet to review") and sent[1][1].startswith("Updated")
+    assert "Ms. Shikha" in sent[0][2] and "worksheet-review.html?key=rev-key" in sent[0][2]
+
+
+def test_review_mail_subject_is_one_line():
+    subject, _ = lw._review_mail({"title": "Verbs\r\nBcc: x@y.z", "questions": [{}]}, again=False)
+    assert "\n" not in subject and "\r" not in subject

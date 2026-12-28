@@ -452,6 +452,47 @@ async def self_check(sheet: dict) -> dict | None:
     return {"flags": flags[:60], "at": _now()}
 
 
+# ---------------------------------------------------------------- reviewer email
+
+PAGES = "https://alishakanwar-crypto.github.io/ppis-question-papers/"
+
+
+def _review_mail(sheet: dict, again: bool) -> tuple[str, str]:
+    who = sheet.get("teacher") or "A teacher"
+    what = " · ".join(x for x in (sheet.get("grade"), sheet.get("subject")) if x)
+    title = sheet.get("title") or sheet.get("topic") or "Untitled worksheet"
+    subject = f"{'Updated' if again else 'New'} worksheet to review: {title}" + (f" ({what})" if what else "")
+    lines = [f"{who} has {'corrected and re-sent' if again else 'sent'} a Retain Bridge worksheet for review.", "",
+             f"Title: {title}"]
+    for label, k in (("Teacher", "teacher"), ("Grade", "grade"), ("Subject", "subject"), ("Topic", "topic")):
+        if sheet.get(k):
+            lines.append(f"{label}: {sheet[k]}")
+    lines.append(f"Questions: {len(sheet['questions'])}")
+    chk = sheet.get("check")
+    lines.append("")
+    if chk is None:
+        lines.append("Self-check: did not run.")
+    elif not chk["flags"]:
+        lines.append("Self-check: no problems found.")
+    else:
+        lines.append(f"Self-check: {len(chk['flags'])} possible problem(s):")
+        lines += [f"  Q{f['n']}: {f['issue']}" for f in chk["flags"][:20]]
+    lines += ["", f"Open your review page to try it and approve it: {PAGES}worksheet-review.html?key={review_key()}"]
+    return " ".join(subject.split())[:200], "\n".join(lines)
+
+
+async def _notify_reviewer(sheet: dict, again: bool) -> None:
+    to = os.getenv("LW_NOTIFY_EMAIL", "alisha.kanwar@ppischool.in")
+    if not to or not review_key():
+        return
+    try:
+        from app.services.email_service import send_email_async
+        subject, body = _review_mail(sheet, again)
+        await send_email_async(to, subject, body, sender_name="PPIS Live Worksheets")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("lw review email failed: %s", e)
+
+
 # ---------------------------------------------------------------- worksheets
 
 @router.post("/api/lw/sheets")
@@ -474,7 +515,7 @@ async def lw_save(request: Request):
         if row is None or not _can_edit(row, key):
             return _err("You can't edit this worksheet from here.", 403)
     sheet["check"] = await self_check(sheet)
-    now = _now()
+    now, reviewer = _now(), False
     db = await _db()
     try:
         if sid:
@@ -495,6 +536,8 @@ async def lw_save(request: Request):
         await db.commit()
     finally:
         await db.close()
+    if not reviewer:
+        asyncio.create_task(_notify_reviewer(sheet, again=bool(data.get("id"))))
     return {"id": sid, "key": key, "status": status, "questions": len(sheet["questions"]),
             "check": sheet["check"]}
 
