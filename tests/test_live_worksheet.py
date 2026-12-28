@@ -44,6 +44,8 @@ def test_mark_accepts_variants_and_gives_part_credit():
     assert lw.mark_one({"type": "short", "answer": [".5"]}, "5")[0] == 0
     assert lw.clean_sheet({"questions": [{"type": "short", "q": "Half?", "answer": "1/2"}]})["questions"][0]["answer"] == ["1/2"]
     assert lw.mark_one({"type": "short", "answer": ["?"]}, "")[0] == 0
+    assert lw.mark_one({"type": "short", "answer": ["?"]}, "!")[0] == 0
+    assert lw.mark_one({"type": "short", "answer": ["?"]}, " ? ")[0] == 1
     assert lw.mark_one({"type": "short", "answer": ["New Delhi"]}, "\u201cNew Delhi.\u201d")[0] == 1
     assert res[2]["correct"] == ["6", "1"]
 

@@ -163,7 +163,8 @@ def norm(v) -> str:
     t = unicodedata.normalize("NFKC", str(v or "")).lower()
     t = t.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"')
     t = re.sub(r"\s+", " ", t).strip()
-    return re.sub(r"^[\s\"']+|[\s\"'.,;:!?]+$", "", t)
+    core = t.lstrip(" \"'").rstrip(" \"'.,;:!?")
+    return core or t
 
 
 def _alts(v) -> list[str]:
