@@ -41,6 +41,15 @@ MAX_Q = 60
 TYPES = ("mcq", "tf", "fill", "match", "short", "multi", "order", "bank", "sort", "label", "cross")
 AI_TYPES = ("mcq", "tf", "fill", "match", "short", "multi", "order", "bank", "sort", "cross", "label")
 STATUSES = ("submitted", "approved", "changes")
+
+
+def approval_on() -> bool:
+    """LW_APPROVAL=off lets students open a worksheet as soon as it is saved."""
+    return os.getenv("LW_APPROVAL", "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+def _open(row) -> bool:
+    return row["status"] == "approved" or not approval_on()
 IST = timezone(timedelta(hours=5, minutes=30))
 CONVERT_MODELS = ("gpt-4.1", "gpt-4o")
 _hits: dict[str, deque] = defaultdict(deque)
@@ -906,7 +915,7 @@ async def lw_save(request: Request):
     if not reviewer:
         asyncio.create_task(_notify_reviewer(sheet, again=bool(data.get("id"))))
     return {"id": sid, "key": key, "status": status, "questions": len(sheet["questions"]),
-            "check": sheet["check"]}
+            "check": sheet["check"], "approval": approval_on()}
 
 
 @router.get("/api/lw/sheets/{sid}")
@@ -919,8 +928,8 @@ async def lw_get(sid: str, key: str = ""):
         if not _can_edit(row, key):
             return _err("This edit link is not valid.", 403)
         return {"id": sid, "sheet": sheet, "status": row["status"], "comment": row["comment"],
-                "updated_at": row["updated_at"]}
-    if row["status"] != "approved":
+                "updated_at": row["updated_at"], "approval": approval_on()}
+    if not _open(row):
         return _err("This worksheet is still being checked. Please ask your teacher.", 423)
     return {"id": sid, "sheet": student_view(sheet, sid)}
 
@@ -938,7 +947,7 @@ async def lw_submit(sid: str, request: Request):
     if row is None:
         return _err("This worksheet link is not valid.", 404)
     preview = bool(data.get("key")) and _can_edit(row, _s(data.get("key"), 80))
-    if row["status"] != "approved" and not preview:
+    if not _open(row) and not preview:
         return _err("This worksheet is still being checked.", 423)
     student = _s(data.get("student"), 80)
     if not student and not preview:
@@ -978,7 +987,7 @@ async def lw_check(sid: str, request: Request):
     if row is None:
         return _err("This worksheet link is not valid.", 404)
     preview = bool(data.get("key")) and _can_edit(row, _s(data.get("key"), 80))
-    if row["status"] != "approved" and not preview:
+    if not _open(row) and not preview:
         return _err("This worksheet is still being checked.", 423)
     sheet = json.loads(row["data"])
     try:
