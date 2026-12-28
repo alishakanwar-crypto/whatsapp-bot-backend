@@ -89,6 +89,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(lw, "_ready", False)
     monkeypatch.setenv("LW_REVIEW_KEY", "rev-key")
     monkeypatch.delenv("LW_SHEET_HOOK", raising=False)
+    monkeypatch.delenv("LW_APPROVAL", raising=False)
     lw._hits.clear()
 
     async def no_check(sheet):
@@ -396,3 +397,16 @@ def test_convert_from_link_and_remake(client, monkeypatch):
     assert seen["remake"] is True
     r = client.post("/api/lw/convert", json={"url": "https://wayground.com/admin/quiz/1"})
     assert r.status_code == 400 and "login" in r.json()["error"]
+
+
+def test_approval_switch_off_opens_worksheets_on_save(client, monkeypatch):
+    monkeypatch.setenv("LW_APPROVAL", "off")
+    r = client.post("/api/lw/sheets", json={"sheet": SHEET}).json()
+    assert r["approval"] is False and r["status"] == "submitted"
+    sid = r["id"]
+    assert client.get(f"/api/lw/sheets/{sid}").status_code == 200
+    assert client.get(f"/api/lw/sheets/{sid}", params={"key": r["key"]}).json()["approval"] is False
+    assert client.post(f"/api/lw/sheets/{sid}/check", json={"n": 0, "answer": 1}).status_code == 200
+    assert client.post(f"/api/lw/sheets/{sid}/submit", json={"student": "Riya", "answers": {"0": 1}}).status_code == 200
+    monkeypatch.setenv("LW_APPROVAL", "on")
+    assert client.get(f"/api/lw/sheets/{sid}").status_code == 423
