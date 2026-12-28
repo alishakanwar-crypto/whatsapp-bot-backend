@@ -170,3 +170,37 @@ def test_reviewer_email_sent_from_alisha_as_devin_never_info(client, monkeypatch
 def test_review_mail_subject_is_one_line():
     subject, _ = lw._review_mail({"title": "Verbs\r\nBcc: x@y.z", "questions": [{}]}, again=False)
     assert "\n" not in subject and "\r" not in subject
+
+
+def test_reviewer_email_goes_through_apps_script_webhook(client, monkeypatch):
+    posted, smtp = [], []
+
+    class FakeClient:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json):
+            posted.append((url, json))
+            return type("R", (), {"status_code": 200, "text": "ok"})()
+
+    async def fake_send(*a, **kw):
+        smtp.append(kw)
+        return True
+
+    import app.services.email_service as es
+    monkeypatch.setattr(es, "send_email_async", fake_send)
+    monkeypatch.setattr(lw.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setenv("LW_SMTP_PASSWORD", "app-pw")
+    monkeypatch.setenv("LW_MAIL_WEBHOOK", "https://script.google.com/macros/s/x/exec")
+    monkeypatch.setenv("LW_MAIL_TOKEN", "tok")
+    client.post("/api/lw/sheets", json={"sheet": SHEET})
+    assert smtp == []
+    url, body = posted[0]
+    assert url.endswith("/exec") and body["token"] == "tok" and body["name"] == "Devin"
+    assert body["to"] == "alisha.kanwar@ppischool.in" and body["subject"].startswith("New worksheet to review")

@@ -483,6 +483,18 @@ def _review_mail(sheet: dict, again: bool) -> tuple[str, str]:
 
 async def _notify_reviewer(sheet: dict, again: bool) -> None:
     to = os.getenv("LW_NOTIFY_EMAIL", "alisha.kanwar@ppischool.in")
+    hook, token = os.getenv("LW_MAIL_WEBHOOK", ""), os.getenv("LW_MAIL_TOKEN", "")
+    if to and hook and token and review_key():
+        try:
+            subject, body = _review_mail(sheet, again)
+            async with httpx.AsyncClient(timeout=30, follow_redirects=True) as c:
+                r = await c.post(hook, json={"token": token, "to": to, "subject": subject,
+                                             "body": body, "name": "Devin"})
+            if r.text.strip() != "ok":
+                logger.warning("lw review email webhook failed: %s %s", r.status_code, r.text[:200])
+        except Exception as e:  # noqa: BLE001
+            logger.warning("lw review email webhook failed: %s", e)
+        return
     user = os.getenv("LW_SMTP_USER", "alisha.kanwar@ppischool.in")
     password = os.getenv("LW_SMTP_PASSWORD", "")
     if not to or not user or not password or not review_key():
