@@ -504,6 +504,52 @@ def student_view(sheet: dict, sid: str) -> dict:
     return out
 
 
+_NOT = {"not", "no", "never", "non", "isn't", "aren't", "wasn't", "don't", "doesn't", "can't", "cannot"}
+
+
+def _words(v) -> list[str]:
+    ws = re.findall(r"[a-z0-9]+(?:'[a-z]+)?", norm(v))
+    out = [w for w in ws if w not in ("a", "an", "the")] or ws
+    return [w[:-3] + "f" if w.endswith("ves") and len(w) > 4 else w[:-2] if w.endswith("es") and len(w) > 4
+            else w[:-1] if w.endswith("s") and len(w) > 3 else w for w in out]
+
+
+def _edits(x: str, y: str) -> int:
+    prev = list(range(len(y) + 1))
+    for i, cx in enumerate(x, 1):
+        cur = [i]
+        for j, cy in enumerate(y, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (cx != cy)))
+        prev = cur
+    return prev[-1]
+
+
+def _near(x: str, y: str) -> bool:
+    n = len(y)
+    return _edits(x, y) <= (0 if n <= 4 else 1 if n <= 7 else 2)
+
+
+def close_enough(a, key) -> bool:
+    """One-word/short answers: ignore case, a/an/the, plurals and small spelling slips;
+    a couple of extra words are fine as long as every key word is there and none negates it."""
+    if norm(a) and norm(a) == norm(key):
+        return True
+    if re.search(r"\d", norm(a) + norm(key)) or not re.search(r"[a-z]", norm(key)):
+        return False
+    got, want = _words(a), _words(key)
+    if not got or not want:
+        return False
+    if _near(" ".join(got), " ".join(want)):
+        return True
+    left = list(got)
+    for w in want:
+        hit = next((g for g in left if _near(g, w)), None)
+        if hit is None:
+            return False
+        left.remove(hit)
+    return len(left) <= 2 and not _NOT & set(left)
+
+
 def mark_one(q: dict, a) -> tuple[float, object]:
     """Return (fraction correct 0..1, the correct answer to show)."""
     t = q["type"]
@@ -525,7 +571,7 @@ def mark_one(q: dict, a) -> tuple[float, object]:
         right = sum(1 for i, p in enumerate(q["pairs"]) if i < len(a) and norm(a[i]) == norm(p[1]))
         return right / len(q["pairs"]), [p[1] for p in q["pairs"]]
     if t == "short":
-        return float(bool(norm(a)) and norm(a) in {norm(x) for x in q["answer"]}), q["answer"][0]
+        return float(any(close_enough(a, x) for x in q["answer"])), q["answer"][0]
     if t == "multi":
         a = a if isinstance(a, list) else []
         picked = {int(x) for x in a if isinstance(x, (int, float)) and not isinstance(x, bool)}
