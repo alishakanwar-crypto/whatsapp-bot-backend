@@ -63,12 +63,16 @@ Rules:
 - Keep every question, option and word exactly as the teacher wrote it; fix nothing, add nothing,
   skip nothing that can be answered online. Keep the teacher's order.
 - "Tick the correct option"/(a)(b)(c)(d) questions are mcq; options without the (a) labels.
-- Blanks, gaps and "____" lines become fill. One "___" per blank in "q".
+- A blank followed by choices in brackets, e.g. "Rita ___ a mile every day. (run/runs)", is mcq:
+  "q" is the sentence with its ___ but without the brackets; "options" are the bracket choices
+  in the teacher's order.
+- Other blanks, gaps and "____" lines become fill. One "___" per blank in "q".
 - True/False, Yes/No become tf. "Match the following" columns become one match question.
 - One-word/very short answers become short. Long answers (explain, describe, write a paragraph,
   draw) cannot be auto-marked: leave them out and list them in "notes".
 - Use the teacher's answer key when given. If none, answer correctly yourself and set "ai": true.
 - For fill/short, add obvious accepted variants (numbers as digits and words, "Mt."/"Mount").
+  Never add variants that differ only in capitals or punctuation: marking already ignores them.
 - Never put the answer in the question text. Leave out names/roll/date lines and instructions
   to the student that are not questions."""
 
@@ -172,7 +176,12 @@ def _alts(v) -> list[str]:
         items = v
     else:
         items = re.split(r"\s+/\s+", str(v or ""))
-    out = [_s(x, 200) for x in items if _s(x, 200)]
+    out, seen = [], set()
+    for x in items:
+        x = _s(x, 200)
+        if x and norm(x) not in seen:
+            seen.add(norm(x))
+            out.append(x)
     return out[:12]
 
 
