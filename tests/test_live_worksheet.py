@@ -204,3 +204,99 @@ def test_reviewer_email_goes_through_apps_script_webhook(client, monkeypatch):
     url, body = posted[0]
     assert url.endswith("/exec") and body["token"] == "tok" and body["name"] == "Devin"
     assert body["to"] == "alisha.kanwar@ppischool.in" and body["subject"].startswith("New worksheet to review")
+
+
+NEW = {
+    "title": "Matter", "grade": "Grade 5", "subject": "Science", "feedback": "each",
+    "questions": [
+        {"type": "multi", "q": "Which are solids?", "options": ["ice", "milk", "stone", "air"], "answer": [0, 2],
+         "why": "Solids keep their shape."},
+        {"type": "order", "q": "Arrange the water cycle.", "items": ["Evaporation", "Condensation", "Precipitation"]},
+        {"type": "bank", "q": "Water ___ at 100 degrees and ___ at 0.", "answer": [["boils"], ["freezes"]],
+         "extra": ["melts", "boils"]},
+        {"type": "sort", "q": "Sort them.", "groups": [{"name": "Solid", "items": ["dice", "spoon"]},
+                                                       {"name": "Liquid", "items": ["water"]},
+                                                       {"name": "Gas", "items": ["oxygen", "dice"]}]},
+        {"type": "label", "q": "Label the moon phases.", "img": "data:image/png;base64,AAAA",
+         "labels": [{"x": 10, "y": 20, "answer": "Full moon"}, {"x": 60, "y": 20, "answer": "New moon / new"}]},
+        {"type": "cross", "q": "Solve the crossword.", "words": [
+            {"word": "Mercury", "clue": "Closest planet to the Sun"}, {"word": "Venus", "clue": "Hottest planet"},
+            {"word": "Jupiter", "clue": "Largest planet"}, {"word": "Mars", "clue": "Red planet"},
+            {"word": "Earth", "clue": "Our planet"}]},
+        {"type": "label", "q": "no picture", "labels": [{"x": 1, "y": 1, "answer": "x"}]},
+        {"type": "sort", "q": "one group", "groups": [{"name": "A", "items": ["a", "b"]}]},
+    ],
+}
+
+
+def _grid_cells(g):
+    cells = {}
+    for e in g["entries"]:
+        dr, dc = (0, 1) if e["dir"] == "A" else (1, 0)
+        for k, ch in enumerate(e["word"]):
+            pos = (e["r"] + dr * k, e["c"] + dc * k)
+            assert cells.get(pos, ch) == ch
+            cells[pos] = ch
+    return cells
+
+
+def test_new_types_clean_hide_and_mark():
+    s = lw.clean_sheet(NEW)
+    assert [q["type"] for q in s["questions"]] == ["multi", "order", "bank", "sort", "label", "cross"]
+    assert s["questions"][2]["extra"] == ["melts"]
+    assert s["questions"][3]["groups"][2]["items"] == ["oxygen"]
+    cw = s["questions"][5]["grid"]
+    assert len(cw["entries"]) == 5 and {e["word"] for e in cw["entries"]} >= {"MERCURY", "JUPITER"}
+    cells = _grid_cells(cw)
+    assert all(0 <= r < cw["rows"] and 0 <= c < cw["cols"] for r, c in cells)
+    assert len(cells) < sum(e["len"] for e in cw["entries"])  # words cross
+
+    v = lw.student_view(s, "abc")
+    text = json.dumps(v)
+    for secret in ('"answer"', '"word"', '"labels"', '"why"', '"items": ["dice"'):
+        assert secret not in text
+    assert sorted(v["questions"][1]["items"]) == sorted(NEW["questions"][1]["items"])
+    assert v["questions"][1]["items"] != NEW["questions"][1]["items"]
+    assert sorted(v["questions"][2]["bank"]) == ["boils", "freezes", "melts"]
+    assert v["questions"][3]["groups"] == ["Solid", "Liquid", "Gas"]
+    assert v["questions"][4]["spots"] == [{"x": 10.0, "y": 20.0}, {"x": 60.0, "y": 20.0}]
+
+    words = {e["word"]: i for i, e in enumerate(cw["entries"])}
+    cross = [""] * 5
+    cross[words["MERCURY"]], cross[words["VENUS"]] = "mercury", "Ve nus"
+    res, _ = lw.mark(s, {
+        "0": [0, 2], "1": ["Evaporation", "Precipitation", "Condensation"], "2": ["boils", "melts"],
+        "3": {"dice": "Solid", "spoon": "Liquid", "water": "Liquid", "oxygen": "gas"},
+        "4": ["full moon", "new"], "5": cross})
+    assert [r["score"] for r in res] == [1.0, 0.33, 0.5, 0.75, 1.0, 0.4]
+    assert res[0]["why"] == "Solids keep their shape."
+    assert res[3]["correct"]["Gas"] == ["oxygen"]
+    assert lw.mark_one(s["questions"][0], [0, 1, 2])[0] == 0.5
+    assert lw.mark_one(s["questions"][0], [1, 3])[0] == 0
+    res, _ = lw.mark(s, {"0": [0, 2]}, {"0": 2})
+    assert res[0]["score"] == 0.5
+
+
+def test_crossword_places_every_word_even_without_shared_letters():
+    g = lw.build_crossword([{"word": "ABC", "clue": "x"}, {"word": "XYZ", "clue": "y"}, {"word": "CAT", "clue": "z"}])
+    assert len(g["entries"]) == 3
+    _grid_cells(g)
+    nums = [(e["num"], e["dir"]) for e in g["entries"]]
+    assert len(set(nums)) == 3
+
+
+def test_instant_check_shows_answer_only_when_right_or_final(client):
+    sid = client.post("/api/lw/sheets", json={"sheet": NEW}).json()["id"]
+    assert client.post(f"/api/lw/sheets/{sid}/check", json={"n": 0, "answer": [0]}).status_code == 423
+    client.post(f"/api/lw/sheets/{sid}/review", json={"key": "rev-key", "status": "approved"})
+    wrong = client.post(f"/api/lw/sheets/{sid}/check", json={"n": 0, "answer": [1]}).json()
+    assert wrong == {"score": 0.0}
+    last = client.post(f"/api/lw/sheets/{sid}/check", json={"n": 0, "answer": [1], "final": True}).json()
+    assert last["correct"] == [0, 2] and last["why"]
+    right = client.post(f"/api/lw/sheets/{sid}/check", json={"n": 1, "answer": NEW["questions"][1]["items"]}).json()
+    assert right["score"] == 1.0 and right["correct"]
+    sub = client.post(f"/api/lw/sheets/{sid}/submit", json={"student": "A", "answers": {"0": [0, 2]},
+                                                              "tries": {"0": 2}}).json()
+    assert sub["results"][0]["score"] == 0.5
+    got = client.get(f"/api/lw/sheets/{sid}").json()["sheet"]
+    assert got["feedback"] == "each"
