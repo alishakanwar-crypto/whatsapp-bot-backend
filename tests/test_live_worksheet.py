@@ -101,3 +101,8 @@ def test_full_flow_review_attempt_results(client):
 
 def test_other_origins_are_refused(client):
     assert client.post("/api/lw/sheets", json={"sheet": SHEET}, headers={"origin": "https://evil.example"}).status_code == 403
+
+
+def test_alts_drop_case_only_repeats():
+    assert lw._alts("runs / Runs / RUNS.") == ["runs"]
+    assert lw._alts(["6", "six", "Six"]) == ["6", "six"]
