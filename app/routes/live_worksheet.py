@@ -28,6 +28,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from app.database import get_db
+from app.services import lw_import
 
 logger = logging.getLogger("live_worksheet")
 router = APIRouter()
@@ -38,7 +39,7 @@ MAX_SHEET = 4_000_000
 MAX_TEXT = 60_000
 MAX_Q = 60
 TYPES = ("mcq", "tf", "fill", "match", "short", "multi", "order", "bank", "sort", "label", "cross")
-AI_TYPES = ("mcq", "tf", "fill", "match", "short", "multi", "order", "bank", "sort", "cross")
+AI_TYPES = ("mcq", "tf", "fill", "match", "short", "multi", "order", "bank", "sort", "cross", "label")
 STATUSES = ("submitted", "approved", "changes")
 IST = timezone(timedelta(hours=5, minutes=30))
 CONVERT_MODELS = ("gpt-4.1", "gpt-4o")
@@ -50,7 +51,7 @@ SYSTEM = """You turn a teacher's school worksheet into an interactive online wor
 P.P. International School (CBSE, India). You receive the worksheet text (it may include an
 answer key, "[IMAGE n]" markers where pictures sit, and tables written as "a | b | c" rows).
 
-Return ONLY JSON: {"title": "...", "questions": [...], "notes": ["short notes for the teacher"]}.
+Return ONLY JSON: {"title": "...", "questions": [...], "notes": ["only what the teacher must check or do, e.g. questions left out; [] if nothing"]}.
 Each question is one of:
 - {"type":"mcq","q":"question","options":["..","..",".."],"answer":0}   answer = index of the correct option
 - {"type":"tf","q":"statement","answer":true}
@@ -87,7 +88,19 @@ Rules:
 - For fill/short, add obvious accepted variants (numbers as digits and words, "Mt."/"Mount").
   Never add variants that differ only in capitals or punctuation: marking already ignores them.
 - Never put the answer in the question text. Leave out names/roll/date lines and instructions
-  to the student that are not questions."""
+  to the student that are not questions.
+- Pictures may be attached. Read questions printed on them. A picture marked with red numbered
+  boxes shows where the listed answer boxes sit; use each box's listed answer as the answer key.
+  Dropdowns become mcq (same options, correct one as "answer"); drag items into drop zones that
+  form groups/columns become sort; boxes placed on a diagram (labels, phases, parts) become
+  {"type":"label","q":"instruction","img":1,"fields":[{"box":n,"answer":"text"}]} with one entry
+  per drop zone/box (for a drop zone, the answer is the words of the draggable item that belongs
+  there, read from the picture); refer to boxes as "box 3" in other questions; text boxes become fill/short; letter-per-box grids become cross.
+- When "remake" is true: do NOT copy the worksheet. Write NEW questions in simple, correct
+  English that test the same concepts, facts and vocabulary at the same grade, about as many as
+  the original. Use a varied mix of types and change each question's style, e.g. turn mcq into
+  sort, match, bank, order, multi, tf or cross, and blanks into mcq or bank. Set "ai": true on
+  every question. No label questions in remake mode."""
 
 
 CHECK_SYSTEM = """You proof-check a teacher's interactive school worksheet for P.P. International School
@@ -597,14 +610,15 @@ async def _body(request: Request, limit: int):
 
 # ---------------------------------------------------------------- ChatGPT conversion
 
-async def _ask(client, text: str, meta: dict) -> dict:
+async def _ask(client, text: str, meta: dict, images: list[str] | None = None, remake: bool = False) -> dict:
     last = None
-    user = json.dumps({"worksheet": meta, "text": text}, ensure_ascii=False)
+    user = json.dumps({"worksheet": meta, "remake": remake, "text": text}, ensure_ascii=False)
+    content = [{"type": "text", "text": user}] + [{"type": "image_url", "image_url": {"url": u, "detail": "high"}} for u in (images or [])]
     for model in CONVERT_MODELS:
         try:
             resp = await client.chat.completions.create(
-                model=model, temperature=0, response_format={"type": "json_object"},
-                messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}],
+                model=model, temperature=0.4 if remake else 0, response_format={"type": "json_object"},
+                messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": content if images else user}],
                 timeout=120,
             )
             return json.loads(resp.choices[0].message.content or "{}")
@@ -620,10 +634,24 @@ async def lw_convert(request: Request):
         return _err("This service is only for the PPIS Live Worksheet maker.", 403)
     if not _rate_ok(_ip(request), 10):
         return _err("Too many conversions in a minute. Please wait a moment.", 429)
-    data = await _body(request, 300_000)
+    data = await _body(request, 15_000_000)
     if data is None:
-        return _err("The worksheet is too long. Please split it into two.", 413)
+        return _err("That file is too large. Please use a file under 10 MB.", 413)
     text = _s(data.get("text"), MAX_TEXT)
+    url, file, remake = _s(data.get("url"), 2000), data.get("file"), bool(data.get("remake"))
+    src = {"text": "", "images": [], "vision": [], "spots": {}}
+    try:
+        if url:
+            src = {**src, **await lw_import.read_url(url)}
+        elif isinstance(file, dict) and isinstance(file.get("data"), str):
+            src = {**src, **await asyncio.to_thread(lw_import.read_file, _s(file.get("name"), 200), file["data"])}
+    except lw_import.ImportError_ as e:
+        return _err(str(e), 400)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("lw import failed: %s", e)
+        return _err("That worksheet could not be read. Try a PDF or a screenshot instead.", 400)
+    if src["text"]:
+        text = (src["text"] + ("\n\nTeacher's note/answer key:\n" + text if text else ""))[:MAX_TEXT]
     if len(text) < 20:
         return _err("There's no worksheet text to convert.", 400)
     meta = {k: _s(data.get(k), 200) for k in ("grade", "subject", "topic")}
@@ -634,11 +662,13 @@ async def lw_convert(request: Request):
     if not _ai_ok():
         return _err("The converter has done all its work for today. Please try again tomorrow.", 429)
     try:
-        out = await _ask(client, text, meta)
+        out = await _ask(client, text, meta, (src["vision"] + src["images"])[:6], remake)
     except RuntimeError:
         return _err("ChatGPT could not be reached. Please try again.", 502)
     qs = []
     for q in (out.get("questions") or [])[:MAX_Q]:
+        if isinstance(q, dict) and q.get("type") == "label" and src["spots"] and not remake:
+            q = _spots_to_label(q, src["spots"])
         if not isinstance(q, dict) or q.get("type") not in AI_TYPES:
             continue
         if q["type"] in ("fill", "bank") and isinstance(q.get("answer"), list):
@@ -647,8 +677,30 @@ async def lw_convert(request: Request):
     return {
         "title": _s(out.get("title"), 200),
         "questions": qs,
+        "images": src["images"],
         "notes": [_s(n, 300) for n in (out.get("notes") or []) if _s(n)][:20],
     }
+
+
+def _spots_to_label(q: dict, spots: dict) -> dict | None:
+    labels = []
+    for f in q.get("fields") or []:
+        k, given = (f.get("box"), f.get("answer")) if isinstance(f, dict) else (f, None)
+        sp = spots.get(int(k)) if str(k).isdigit() else None
+        if not sp:
+            continue
+        if sp["kind"] == "choose":
+            ans = [a[1:] for a in sp["answer"] if a.startswith("*")]
+        elif sp["kind"] in ("drop", "drag", "join", "select", "tick", "check"):
+            ans = given if isinstance(given, list) else [_s(given, 200)]
+        else:
+            ans = sp["answer"]
+        ans = [a.strip() for a in ans if a.strip()]
+        if ans:
+            labels.append({"x": sp["x"], "y": sp["y"], "answer": ans})
+    if len(labels) < 1:
+        return None
+    return {"type": "label", "q": q.get("q") or "Label the picture.", "img": 1, "labels": labels, "section": q.get("section", ""), "why": q.get("why", "")}
 
 
 def _for_check(sheet: dict) -> dict:
