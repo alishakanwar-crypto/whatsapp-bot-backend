@@ -12,7 +12,7 @@ SHEET = {
     "questions": [
         {"type": "mcq", "q": "Half of 10?", "options": ["2", "5", "8"], "answer": 1},
         {"type": "tf", "q": "1/2 = 2/4", "answer": "True"},
-        {"type": "fill", "q": "LCM of 2 and 3 is ___ and HCF is ___.", "answer": [["6", "six"], "1/one"]},
+        {"type": "fill", "q": "LCM of 2 and 3 is ________ and HCF is ___.", "answer": [["6", "six"], "1/one"]},
         {"type": "match", "q": "Match", "pairs": [["1/2", "0.5"], ["1/4", "0.25"], ["3/4", "0.75"]]},
         {"type": "short", "q": "Capital of India?", "answer": ["New Delhi", "Delhi"]},
         {"type": "mcq", "q": "broken", "options": ["a"], "answer": 0},

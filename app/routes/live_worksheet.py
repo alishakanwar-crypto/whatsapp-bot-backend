@@ -198,9 +198,10 @@ def clean_sheet(raw: dict) -> dict:
                 a = norm(a) in ("true", "t", "yes")
             c["answer"] = bool(a)
         elif t == "fill":
-            n = max(1, c["q"].count("___"))
+            c["q"] = re.sub(r"_{3,}", "___", c["q"])
             if "___" not in c["q"]:
                 c["q"] += " ___"
+            n = c["q"].count("___")
             ans = q.get("answer") or []
             if not isinstance(ans, list):
                 ans = [ans]
@@ -412,7 +413,7 @@ async def lw_save(request: Request):
         await db.commit()
     finally:
         await db.close()
-    return {"id": sid, "key": key, "status": status}
+    return {"id": sid, "key": key, "status": status, "questions": len(sheet["questions"])}
 
 
 @router.get("/api/lw/sheets/{sid}")
