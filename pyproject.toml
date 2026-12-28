@@ -15,6 +15,8 @@ dependencies = [
     "fpdf2>=2.8.0",
     "markitdown>=0.1.0",
     "opencv-python-headless>=4.8.0",
+    "curl-cffi>=0.7.0",
+    "pymupdf>=1.24.0,<1.27",
 ]
 
 [tool.poetry]
@@ -37,6 +39,8 @@ openpyxl = "^3.1.0"
 fpdf2 = "^2.8.0"
 markitdown = ">=0.1.0"
 opencv-python-headless = "^4.8.0"
+curl-cffi = ">=0.7.0"
+pymupdf = ">=1.24.0,<1.27"
 
 [build-system]
 requires = ["poetry-core"]

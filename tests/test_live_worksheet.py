@@ -300,3 +300,73 @@ def test_instant_check_shows_answer_only_when_right_or_final(client):
     assert sub["results"][0]["score"] == 0.5
     got = client.get(f"/api/lw/sheets/{sid}").json()["sheet"]
     assert got["feedback"] == "each"
+
+
+def test_import_refuses_private_and_non_http_links():
+    from app.services import lw_import
+
+    for url in ("http://127.0.0.1:8000/x", "http://169.254.169.254/latest", "http://10.0.0.5/", "file:///etc/passwd", "ftp://example.com/a"):
+        with pytest.raises(lw_import.ImportError_):
+            lw_import._get(url)
+
+
+def test_import_reads_pdf_and_picture():
+    import base64
+    import io
+
+    import pymupdf
+    from PIL import Image
+
+    from app.services import lw_import
+
+    doc = pymupdf.open()
+    doc.new_page().insert_text((50, 60), "1. The green pigment in leaves is called chlorophyll.\n2. Roots absorb water and minerals from the soil.", fontsize=11)
+    pdf = lw_import.read_file("w.pdf", "data:application/pdf;base64," + base64.b64encode(doc.tobytes()).decode())
+    assert "chlorophyll" in pdf["text"] and len(pdf["images"]) == 1
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), "white").save(buf, "PNG")
+    pic = lw_import.read_file("w.png", "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode())
+    assert pic["images"][0].startswith("data:image/") and "[IMAGE 1]" in pic["text"]
+    with pytest.raises(lw_import.ImportError_):
+        lw_import.read_file("w.png", "data:image/png;base64,bm90IGFuIGltYWdl")
+
+
+def test_label_from_liveworksheet_boxes_uses_real_answers():
+    spots = {
+        1: {"x": 10, "y": 20, "answer": ["new", "*full", "first quarter"], "kind": "choose"},
+        2: {"x": 30, "y": 40, "answer": ["drop:1"], "kind": "drop"},
+        3: {"x": 50, "y": 60, "answer": ["m", "M"], "kind": "text"},
+    }
+    q = lw._spots_to_label({"type": "label", "q": "Label it", "fields": [1, {"box": 2, "answer": "SUN"}, "3", 9]}, spots)
+    assert [lab["answer"] for lab in q["labels"]] == [["full"], ["SUN"], ["m", "M"]]
+    assert lw._spots_to_label({"type": "label", "fields": [9]}, spots) is None
+
+
+def test_convert_from_link_and_remake(client, monkeypatch):
+    from app.services import lw_import
+
+    async def fake_read(url):
+        if "wayground" in url:
+            raise lw_import.ImportError_("That site needs a login")
+        return {"text": "Worksheet: phases of the moon. #1 dropdown", "images": ["data:image/png;base64,AAA"], "vision": [],
+                "spots": {1: {"x": 5, "y": 5, "answer": ["*full", "new"], "kind": "choose"}}}
+
+    seen = {}
+
+    async def fake_ask(c, text, meta, images=None, remake=False):
+        seen.update(images=images, remake=remake, text=text)
+        return {"title": "Moon", "questions": [{"type": "label", "q": "Label", "img": 1, "fields": [1]},
+                                               {"type": "essay", "q": "Draw"}], "notes": []}
+
+    monkeypatch.setattr(lw_import, "read_url", fake_read)
+    monkeypatch.setattr(lw, "_ask", fake_ask)
+    monkeypatch.setattr("app.services.openai_service.get_client", lambda: object())
+    r = client.post("/api/lw/convert", json={"url": "https://www.liveworksheets.com/w/1", "text": "answer key: full"})
+    d = r.json()
+    assert r.status_code == 200 and d["images"] == ["data:image/png;base64,AAA"]
+    assert d["questions"] == [{"type": "label", "q": "Label", "img": 1, "labels": [{"x": 5, "y": 5, "answer": ["full"]}], "section": "", "why": ""}]
+    assert seen["images"] == ["data:image/png;base64,AAA"] and "answer key: full" in seen["text"] and not seen["remake"]
+    client.post("/api/lw/convert", json={"url": "https://www.liveworksheets.com/w/1", "remake": True})
+    assert seen["remake"] is True
+    r = client.post("/api/lw/convert", json={"url": "https://wayground.com/admin/quiz/1"})
+    assert r.status_code == 400 and "login" in r.json()["error"]
