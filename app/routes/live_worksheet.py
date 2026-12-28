@@ -77,6 +77,23 @@ Rules:
   to the student that are not questions."""
 
 
+CHECK_SYSTEM = """You proof-check a teacher's interactive school worksheet for P.P. International School
+(CBSE, India) before it reaches students. You receive the worksheet as JSON; each question has
+"n" (its number), "type", "q", and its options/answer/pairs.
+
+Flag only real problems a student would hit:
+- the marked answer is wrong, or another option/answer is also correct;
+- an MCQ whose correct option is missing, or two options that are the same;
+- a fill/short answer that would mark a correct student answer wrong (missing a common variant);
+- match pairs that are wrongly paired or could pair more than one way;
+- spelling, grammar or punctuation mistakes in the question, options or answers;
+- a question that is unclear, gives away its answer, or is above/below the stated grade.
+Do not flag style preferences or things that are fine. Each issue: one short sentence in plain
+English that says what is wrong and the fix, e.g. 'Answer should be "runs", not "run".'
+
+Return ONLY JSON: {"flags": [{"n": 3, "issue": "..."}]}. Use [] when nothing is wrong."""
+
+
 def _origin_ok(request: Request) -> bool:
     o = request.headers.get("origin", "")
     return o == ALLOWED_ORIGIN or bool(LOCAL_ORIGIN.match(o))
@@ -243,7 +260,7 @@ def clean_sheet(raw: dict) -> dict:
 
 
 def student_view(sheet: dict, sid: str) -> dict:
-    out = {k: v for k, v in sheet.items() if k != "questions"}
+    out = {k: v for k, v in sheet.items() if k not in ("questions", "check")}
     qs = []
     rnd = random.Random(sid)
     for i, q in enumerate(sheet["questions"]):
@@ -390,6 +407,51 @@ async def lw_convert(request: Request):
     }
 
 
+def _for_check(sheet: dict) -> dict:
+    meta = {k: sheet.get(k, "") for k in ("title", "grade", "subject", "topic", "instructions")}
+    qs = []
+    for i, q in enumerate(sheet["questions"], 1):
+        v = {k: q[k] for k in ("type", "q", "options", "answer", "pairs") if k in q}
+        if q.get("type") == "mcq":
+            v["answer"] = q["options"][q["answer"]]
+        if q.get("img"):
+            v["has_picture"] = True
+        qs.append({"n": i, **v})
+    return {**meta, "questions": qs}
+
+
+async def self_check(sheet: dict) -> dict | None:
+    """Ask ChatGPT to proof-check a cleaned sheet. None when it could not run."""
+    from app.services.openai_service import get_client
+    client = get_client()
+    if client is None or not _ai_ok():
+        return None
+    user = json.dumps(_for_check(sheet), ensure_ascii=False)
+    for model in CONVERT_MODELS:
+        try:
+            resp = await client.chat.completions.create(
+                model=model, temperature=0, response_format={"type": "json_object"},
+                messages=[{"role": "system", "content": CHECK_SYSTEM}, {"role": "user", "content": user}],
+                timeout=90,
+            )
+            out = json.loads(resp.choices[0].message.content or "{}")
+            break
+        except Exception as e:  # noqa: BLE001
+            logger.warning("lw check %s failed: %s", model, e)
+    else:
+        return None
+    flags, total = [], len(sheet["questions"])
+    for f in out.get("flags") or []:
+        try:
+            n = int(f.get("n"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        issue = _s(f.get("issue"), 300)
+        if 1 <= n <= total and issue:
+            flags.append({"n": n, "issue": issue})
+    return {"flags": flags[:60], "at": _now()}
+
+
 # ---------------------------------------------------------------- worksheets
 
 @router.post("/api/lw/sheets")
@@ -407,6 +469,11 @@ async def lw_save(request: Request):
     except ValueError:
         return _err("Add at least one complete question (with its answer) before saving.", 400)
     sid, key = _s(data.get("id"), 40), _s(data.get("key"), 80)
+    if sid:
+        row = await _load(sid)
+        if row is None or not _can_edit(row, key):
+            return _err("You can't edit this worksheet from here.", 403)
+    sheet["check"] = await self_check(sheet)
     now = _now()
     db = await _db()
     try:
@@ -428,7 +495,8 @@ async def lw_save(request: Request):
         await db.commit()
     finally:
         await db.close()
-    return {"id": sid, "key": key, "status": status, "questions": len(sheet["questions"])}
+    return {"id": sid, "key": key, "status": status, "questions": len(sheet["questions"]),
+            "check": sheet["check"]}
 
 
 @router.get("/api/lw/sheets/{sid}")
@@ -555,7 +623,7 @@ async def lw_review_list(key: str = ""):
         d = json.loads(r["data"])
         out.append({"id": r["id"], "status": r["status"], "comment": r["comment"], "attempts": r["n"],
                     "created_at": r["created_at"], "updated_at": r["updated_at"],
-                    "questions": len(d.get("questions", [])),
+                    "questions": len(d.get("questions", [])), "check": d.get("check"),
                     **{k: d.get(k, "") for k in ("title", "grade", "subject", "topic", "teacher", "concept", "chapter")}})
     return {"sheets": out}
 

@@ -64,6 +64,10 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("LW_REVIEW_KEY", "rev-key")
     monkeypatch.delenv("LW_SHEET_HOOK", raising=False)
     lw._hits.clear()
+
+    async def no_check(sheet):
+        return None
+    monkeypatch.setattr(lw, "self_check", no_check)
     app = FastAPI()
     app.include_router(lw.router)
     return TestClient(app, headers={"origin": "http://localhost:8080"})
@@ -106,3 +110,21 @@ def test_other_origins_are_refused(client):
 def test_alts_drop_case_only_repeats():
     assert lw._alts("runs / Runs / RUNS.") == ["runs"]
     assert lw._alts(["6", "six", "Six"]) == ["6", "six"]
+
+
+def test_self_check_flags_reach_teacher_and_reviewer_not_students(client, monkeypatch):
+    seen = {}
+
+    async def fake_check(sheet):
+        seen.update(lw._for_check(sheet))
+        return {"flags": [{"n": 1, "issue": 'Answer should be "runs".'}], "at": "now"}
+    monkeypatch.setattr(lw, "self_check", fake_check)
+    r = client.post("/api/lw/sheets", json={"sheet": SHEET}).json()
+    assert r["check"]["flags"][0]["n"] == 1
+    assert seen["questions"][0]["n"] == 1 and isinstance(seen["questions"][0]["answer"], str)
+    assert "img" not in json.dumps(seen)
+    lst = client.get("/api/lw/review", params={"key": "rev-key"}).json()["sheets"]
+    assert lst[0]["check"]["flags"][0]["issue"].startswith("Answer")
+    assert client.get(f"/api/lw/sheets/{r['id']}", params={"key": r["key"]}).json()["sheet"]["check"]["flags"]
+    client.post(f"/api/lw/sheets/{r['id']}/review", json={"key": "rev-key", "status": "approved"})
+    assert "check" not in client.get(f"/api/lw/sheets/{r['id']}").json()["sheet"]
