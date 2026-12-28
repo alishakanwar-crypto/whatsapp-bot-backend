@@ -147,3 +147,8 @@ def test_reviewer_emailed_on_submit_not_on_reviewer_edit(client, monkeypatch):
     assert sent[0][0] == "alisha.kanwar@ppischool.in"
     assert sent[0][1].startswith("New worksheet to review") and sent[1][1].startswith("Updated")
     assert "Ms. Shikha" in sent[0][2] and "worksheet-review.html?key=rev-key" in sent[0][2]
+
+
+def test_review_mail_subject_is_one_line():
+    subject, _ = lw._review_mail({"title": "Verbs\r\nBcc: x@y.z", "questions": [{}]}, again=False)
+    assert "\n" not in subject and "\r" not in subject

@@ -478,7 +478,7 @@ def _review_mail(sheet: dict, again: bool) -> tuple[str, str]:
         lines.append(f"Self-check: {len(chk['flags'])} possible problem(s):")
         lines += [f"  Q{f['n']}: {f['issue']}" for f in chk["flags"][:20]]
     lines += ["", f"Open your review page to try it and approve it: {PAGES}worksheet-review.html?key={review_key()}"]
-    return subject, "\n".join(lines)
+    return " ".join(subject.split())[:200], "\n".join(lines)
 
 
 async def _notify_reviewer(sheet: dict, again: bool) -> None:
