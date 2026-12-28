@@ -20,7 +20,8 @@ SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 
 def send_email(to_email: str, subject: str, body: str,
                sender_name: str = "PPIS Bot",
-               attachments: list[tuple[str, bytes]] | None = None) -> bool:
+               attachments: list[tuple[str, bytes]] | None = None,
+               smtp_user: str | None = None, smtp_password: str | None = None) -> bool:
     """Send an email via SMTP.
 
     Args:
@@ -29,12 +30,16 @@ def send_email(to_email: str, subject: str, body: str,
         body: Plain-text email body.
         sender_name: Display name of the sender.
         attachments: Optional list of (filename, file_bytes) tuples.
+        smtp_user/smtp_password: Send from this account instead of SMTP_USER.
 
     Returns:
         True if the email was sent successfully, False otherwise.
     """
-    smtp_user = SMTP_USER
-    smtp_password = SMTP_PASSWORD or os.getenv("SMTP_PASSWORD", "")
+    if smtp_user:
+        smtp_password = smtp_password or ""
+    else:
+        smtp_user = SMTP_USER
+        smtp_password = SMTP_PASSWORD or os.getenv("SMTP_PASSWORD", "")
 
     if not smtp_password:
         logger.error("SMTP_PASSWORD not configured — cannot send email")
@@ -91,10 +96,13 @@ def send_email(to_email: str, subject: str, body: str,
 
 async def send_email_async(to_email: str, subject: str, body: str,
                            sender_name: str = "PPIS Bot",
-                           attachments: list[tuple[str, bytes]] | None = None) -> bool:
+                           attachments: list[tuple[str, bytes]] | None = None,
+                           smtp_user: str | None = None, smtp_password: str | None = None) -> bool:
     """Async wrapper around send_email (runs SMTP in thread to avoid blocking)."""
     import asyncio
+    from functools import partial
     loop = asyncio.get_event_loop()
     return await loop.run_in_executor(
-        None, send_email, to_email, subject, body, sender_name, attachments
+        None, partial(send_email, to_email, subject, body, sender_name, attachments,
+                      smtp_user=smtp_user, smtp_password=smtp_password)
     )

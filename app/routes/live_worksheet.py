@@ -483,12 +483,15 @@ def _review_mail(sheet: dict, again: bool) -> tuple[str, str]:
 
 async def _notify_reviewer(sheet: dict, again: bool) -> None:
     to = os.getenv("LW_NOTIFY_EMAIL", "alisha.kanwar@ppischool.in")
-    if not to or not review_key():
+    user = os.getenv("LW_SMTP_USER", "alisha.kanwar@ppischool.in")
+    password = os.getenv("LW_SMTP_PASSWORD", "")
+    if not to or not user or not password or not review_key():
         return
     try:
         from app.services.email_service import send_email_async
         subject, body = _review_mail(sheet, again)
-        await send_email_async(to, subject, body, sender_name="PPIS Live Worksheets")
+        await send_email_async(to, subject, body, sender_name="Devin",
+                               smtp_user=user, smtp_password=password)
     except Exception as e:  # noqa: BLE001
         logger.warning("lw review email failed: %s", e)
 
