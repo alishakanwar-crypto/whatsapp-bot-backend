@@ -563,6 +563,31 @@ def close_enough(a, key) -> bool:
     return len(got) - len(want) <= 2
 
 
+_PRON = {"he": "he", "she": "he", "his": "his", "her": "his", "him": "his", "hers": "his", "himself": "himself", "herself": "himself"}
+
+
+def _same_word(x: str, y: str) -> bool:
+    if _PRON.get(x, x) == _PRON.get(y, y):
+        return True
+    return len(y) >= 4 and _edits(x, y) <= 1
+
+
+def sentence_ok(a, key, question) -> bool:
+    """'Rewrite the sentence...' answers: accept the question's sentence with the key put in place of one word."""
+    src = re.split(r"[:\n]", str(question or ""))[-1]
+    sw, got, kw = _words(src), _words(a), _words(key)
+    if len(sw) < 3 or not kw or len(kw) > 3 or len(got) != len(sw) - 1 + len(kw):
+        return False
+    for i, old in enumerate(sw):
+        if any(_near(old, k) for k in kw):
+            continue
+        cand = sw[:i] + kw + sw[i + 1:]
+        if all(_near(g, c) for g, c in zip(got[i:i + len(kw)], kw)) and all(
+                _same_word(g, c) for j, (g, c) in enumerate(zip(got, cand)) if not i <= j < i + len(kw)):
+            return True
+    return False
+
+
 def mark_one(q: dict, a) -> tuple[float, object]:
     """Return (fraction correct 0..1, the correct answer to show)."""
     t = q["type"]
@@ -584,7 +609,7 @@ def mark_one(q: dict, a) -> tuple[float, object]:
         right = sum(1 for i, p in enumerate(q["pairs"]) if i < len(a) and norm(a[i]) == norm(p[1]))
         return right / len(q["pairs"]), [p[1] for p in q["pairs"]]
     if t == "short":
-        return float(any(close_enough(a, x) for x in q["answer"])), q["answer"][0]
+        return float(any(close_enough(a, x) or sentence_ok(a, x, q.get("q")) for x in q["answer"])), q["answer"][0]
     if t == "multi":
         a = a if isinstance(a, list) else []
         picked = {int(x) for x in a if isinstance(x, (int, float)) and not isinstance(x, bool)}

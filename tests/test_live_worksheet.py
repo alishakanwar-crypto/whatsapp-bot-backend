@@ -410,3 +410,20 @@ def test_approval_switch_off_opens_worksheets_on_save(client, monkeypatch):
     assert client.post(f"/api/lw/sheets/{sid}/submit", json={"student": "Riya", "answers": {"0": 1}}).status_code == 200
     monkeypatch.setenv("LW_APPROVAL", "on")
     assert client.get(f"/api/lw/sheets/{sid}").status_code == 423
+
+
+@pytest.mark.parametrize("given,ok", [
+    ("The actor thanked her fans.", True), ("the actor thanked his fans", True), ("actor", True),
+    ("The actress thanked her fans.", False), ("The actor actress thanked her fans", False),
+    ("The actor", True), ("The waiter thanked her fans.", False), ("The actor hated her fans.", False),
+])
+def test_rewritten_sentence_counts_as_the_answer(given, ok):
+    q = {"type": "short", "q": "Rewrite the sentence by changing the gender of the underlined noun:\nThe actress thanked her fans.", "answer": ["actor"]}
+    assert lw.mark_one(q, given)[0] == float(ok)
+
+
+def test_rewritten_sentence_small_slips_and_pronouns():
+    q = {"type": "short", "q": "Rewrite the sentence by changing the gender of the underlined noun: The king rode his horse.", "answer": ["queen"]}
+    assert lw.mark_one(q, "The queen rose his horse")[0] == 1.0
+    assert lw.mark_one(q, "The queen rode her horse.")[0] == 1.0
+    assert lw.mark_one(q, "The king rode his horse.")[0] == 0.0
