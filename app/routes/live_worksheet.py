@@ -402,11 +402,17 @@ def build_crossword(words: list[dict]) -> dict:
             "entries": entries}
 
 
+def clean_email(v) -> str:
+    e = _s(v, 120).lower()
+    return e if re.fullmatch(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", e) else ""
+
+
 def clean_sheet(raw: dict) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("bad sheet")
     meta = {k: _s(raw.get(k), 300) for k in ("title", "grade", "subject", "topic", "teacher", "concept", "chapter", "instructions")}
     meta["feedback"] = "end" if raw.get("feedback") == "end" else "each"
+    meta["email"] = clean_email(raw.get("email"))
     qs = []
     for q in (raw.get("questions") or [])[:MAX_Q]:
         if not isinstance(q, dict) or q.get("type") not in TYPES:
@@ -475,7 +481,7 @@ def _mixed(items: list, rnd: random.Random) -> list:
 
 
 def student_view(sheet: dict, sid: str) -> dict:
-    out = {k: v for k, v in sheet.items() if k not in ("questions", "check")}
+    out = {k: v for k, v in sheet.items() if k not in ("questions", "check", "email")}
     qs = []
     rnd = random.Random(sid)
     for i, q in enumerate(sheet["questions"]):
@@ -867,31 +873,58 @@ def _review_mail(sheet: dict, again: bool) -> tuple[str, str]:
     return " ".join(subject.split())[:200], "\n".join(lines)
 
 
-async def _notify_reviewer(sheet: dict, again: bool) -> None:
-    to = os.getenv("LW_NOTIFY_EMAIL", "alisha.kanwar@ppischool.in")
+async def _send_mail(to: str, subject: str, body: str) -> None:
+    """Send as "Devin" from Alisha's account: Apps Script web app if set, else SMTP. Never raises."""
     hook, token = os.getenv("LW_MAIL_WEBHOOK", ""), os.getenv("LW_MAIL_TOKEN", "")
-    if to and hook and token and review_key():
+    if hook and token:
         try:
-            subject, body = _review_mail(sheet, again)
             async with httpx.AsyncClient(timeout=30, follow_redirects=True) as c:
                 r = await c.post(hook, json={"token": token, "to": to, "subject": subject,
                                              "body": body, "name": "Devin"})
             if r.text.strip() != "ok":
-                logger.warning("lw review email webhook failed: %s %s", r.status_code, r.text[:200])
+                logger.warning("lw email webhook failed: %s %s", r.status_code, r.text[:200])
         except Exception as e:  # noqa: BLE001
-            logger.warning("lw review email webhook failed: %s", e)
+            logger.warning("lw email webhook failed: %s", e)
         return
     user = os.getenv("LW_SMTP_USER", "alisha.kanwar@ppischool.in")
     password = os.getenv("LW_SMTP_PASSWORD", "")
-    if not to or not user or not password or not review_key():
+    if not user or not password:
         return
     try:
         from app.services.email_service import send_email_async
-        subject, body = _review_mail(sheet, again)
         await send_email_async(to, subject, body, sender_name="Devin",
                                smtp_user=user, smtp_password=password)
     except Exception as e:  # noqa: BLE001
-        logger.warning("lw review email failed: %s", e)
+        logger.warning("lw email failed: %s", e)
+
+
+async def _notify_reviewer(sheet: dict, again: bool) -> None:
+    to = os.getenv("LW_NOTIFY_EMAIL", "alisha.kanwar@ppischool.in")
+    if not to or not review_key() or os.getenv("LW_NOTIFY_REVIEWER", "on").strip().lower() in ("off", "0", "false", "no"):
+        return
+    subject, body = _review_mail(sheet, again)
+    await _send_mail(to, subject, body)
+
+
+def _teacher_mail(sheet: dict, sid: str, edit_key: str, status: str, comment: str) -> tuple[str, str]:
+    title = sheet.get("title") or sheet.get("topic") or "Untitled worksheet"
+    what = " · ".join(x for x in (sheet.get("grade"), sheet.get("subject")) if x)
+    name = f" ({what})" if what else ""
+    edit = f"{PAGES}worksheet-maker.html?id={sid}&key={edit_key}"
+    hi = f"Dear {sheet['teacher']}," if sheet.get("teacher") else "Dear Teacher,"
+    if status == "approved":
+        subject = f"Worksheet approved: {title}{name}"
+        lines = [hi, "", f"Your Retain Bridge worksheet \"{title}\"{name} has been approved. Students can open it now.", "",
+                 f"Student link to share: {PAGES}worksheet.html?id={sid}"]
+        if comment:
+            lines += ["", f"Reviewer's note: {comment}"]
+    else:
+        subject = f"Changes needed: {title}{name}"
+        lines = [hi, "", f"Your Retain Bridge worksheet \"{title}\"{name} needs a few changes before students can open it.", "",
+                 f"Reviewer's comment: {comment or '(none)'}", "",
+                 "Open your edit link, make the changes and press Save. It will go back for review."]
+    lines += ["", f"Your edit link (keep private): {edit}"]
+    return " ".join(subject.split())[:200], "\n".join(lines)
 
 
 # ---------------------------------------------------------------- worksheets
@@ -1101,7 +1134,7 @@ async def lw_review_list(key: str = ""):
         out.append({"id": r["id"], "status": r["status"], "comment": r["comment"], "attempts": r["n"],
                     "created_at": r["created_at"], "updated_at": r["updated_at"],
                     "questions": len(d.get("questions", [])), "check": d.get("check"),
-                    **{k: d.get(k, "") for k in ("title", "grade", "subject", "topic", "teacher", "concept", "chapter")}})
+                    **{k: d.get(k, "") for k in ("title", "grade", "subject", "topic", "teacher", "concept", "chapter", "email")}})
     return {"sheets": out}
 
 
@@ -1117,18 +1150,24 @@ async def lw_review(sid: str, request: Request):
     status = _s(data.get("status"), 20)
     if status not in STATUSES:
         return _err("Bad status.", 400)
-    seen = _s(data.get("updated_at"), 40)
+    seen, comment = _s(data.get("updated_at"), 40), _s(data.get("comment"), 2000)
     db = await _db()
     try:
-        cur = await db.execute("SELECT updated_at FROM lw_sheets WHERE id = ?", (sid,))
+        cur = await db.execute("SELECT updated_at, edit_key, data FROM lw_sheets WHERE id = ?", (sid,))
         row = await cur.fetchone()
-        if row is not None and seen and seen != row["updated_at"]:
-            return _err("The teacher changed this worksheet after you opened the list. Refresh and check it again.", 409)
-        cur = await db.execute("UPDATE lw_sheets SET status = ?, comment = ? WHERE id = ?",
-                               (status, _s(data.get("comment"), 2000), sid))
-        await db.commit()
-        if cur.rowcount == 0:
+        if row is None:
             return _err("This worksheet link is not valid.", 404)
+        if seen and seen != row["updated_at"]:
+            return _err("The teacher changed this worksheet after you opened the list. Refresh and check it again.", 409)
+        sheet = json.loads(row["data"])
+        email = clean_email(data.get("email")) or sheet.get("email", "")
+        if email != sheet.get("email", ""):
+            sheet["email"] = email
+            await db.execute("UPDATE lw_sheets SET data = ? WHERE id = ?", (json.dumps(sheet, ensure_ascii=False), sid))
+        await db.execute("UPDATE lw_sheets SET status = ?, comment = ? WHERE id = ?", (status, comment, sid))
+        await db.commit()
     finally:
         await db.close()
-    return {"ok": True, "status": status}
+    if email and status in ("approved", "changes"):
+        asyncio.create_task(_send_mail(email, *_teacher_mail(sheet, sid, row["edit_key"], status, comment)))
+    return {"ok": True, "status": status, "emailed": email if status in ("approved", "changes") else ""}

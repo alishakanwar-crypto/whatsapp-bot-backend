@@ -427,3 +427,56 @@ def test_rewritten_sentence_small_slips_and_pronouns():
     assert lw.mark_one(q, "The queen rose his horse")[0] == 1.0
     assert lw.mark_one(q, "The queen rode her horse.")[0] == 1.0
     assert lw.mark_one(q, "The king rode his horse.")[0] == 0.0
+
+
+def test_teacher_emailed_on_approve_and_send_back(client, monkeypatch):
+    sent = []
+
+    async def fake_mail(to, subject, body):
+        sent.append((to, subject, body))
+
+    monkeypatch.setattr(lw, "_send_mail", fake_mail)
+    monkeypatch.setenv("LW_NOTIFY_REVIEWER", "off")
+    sheet = {**SHEET, "teacher": "Ms. Prabhjot", "title": "Nouns", "email": " Prabhjot@PPISchool.in "}
+    r = client.post("/api/lw/sheets", json={"sheet": sheet}).json()
+    sid = r["id"]
+    assert "email" not in client.get(f"/api/lw/sheets/{sid}").json().get("sheet", {})
+    out = client.post(f"/api/lw/sheets/{sid}/review", json={"key": "rev-key", "status": "changes", "comment": "Q2: add the passage"}).json()
+    assert out["emailed"] == "prabhjot@ppischool.in"
+    to, subject, body = sent[-1]
+    assert to == "prabhjot@ppischool.in" and subject.startswith("Changes needed: Nouns")
+    assert "Q2: add the passage" in body and f"worksheet-maker.html?id={sid}&key={r['key']}" in body
+    client.post(f"/api/lw/sheets/{sid}/review", json={"key": "rev-key", "status": "approved"})
+    assert sent[-1][1].startswith("Worksheet approved") and f"worksheet.html?id={sid}" in sent[-1][2]
+    assert client.get(f"/api/lw/sheets/{sid}").json()["sheet"].get("email") is None
+
+
+def test_reviewer_can_add_teacher_email_for_old_worksheets(client, monkeypatch):
+    sent = []
+
+    async def fake_mail(to, subject, body):
+        sent.append(to)
+
+    monkeypatch.setattr(lw, "_send_mail", fake_mail)
+    monkeypatch.setenv("LW_NOTIFY_REVIEWER", "off")
+    sid = client.post("/api/lw/sheets", json={"sheet": SHEET}).json()["id"]
+    assert client.post(f"/api/lw/sheets/{sid}/review", json={"key": "rev-key", "status": "changes", "comment": "x"}).json()["emailed"] == ""
+    assert client.post(f"/api/lw/sheets/{sid}/review", json={"key": "rev-key", "status": "changes", "comment": "x", "email": "bad"}).json()["emailed"] == ""
+    assert sent == []
+    client.post(f"/api/lw/sheets/{sid}/review", json={"key": "rev-key", "status": "changes", "comment": "x", "email": "t@ppischool.in"})
+    assert sent == ["t@ppischool.in"]
+    lst = client.get("/api/lw/review", params={"key": "rev-key"}).json()["sheets"]
+    assert lst[0]["email"] == "t@ppischool.in"
+
+
+def test_reviewer_email_can_be_switched_off_while_teacher_email_stays(client, monkeypatch):
+    sent = []
+
+    async def fake_mail(to, subject, body):
+        sent.append(to)
+
+    monkeypatch.setattr(lw, "_send_mail", fake_mail)
+    monkeypatch.setenv("LW_NOTIFY_REVIEWER", "off")
+    sid = client.post("/api/lw/sheets", json={"sheet": {**SHEET, "email": "t@ppischool.in"}}).json()["id"]
+    client.post(f"/api/lw/sheets/{sid}/review", json={"key": "rev-key", "status": "approved"})
+    assert sent == ["t@ppischool.in"]
