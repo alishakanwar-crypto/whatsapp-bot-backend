@@ -13,6 +13,7 @@ import ipaddress
 import json
 import re
 import socket
+import threading
 from urllib.parse import urljoin, urlparse
 
 from PIL import Image, ImageDraw, ImageFont
@@ -188,7 +189,16 @@ async def read_url(url: str) -> dict:
     return await asyncio.to_thread(work)
 
 
+PYMUPDF_LOCK = threading.Lock()
+"""PyMuPDF is not thread-safe; every use from a worker thread holds this lock."""
+
+
 def read_pdf(raw: bytes) -> dict:
+    with PYMUPDF_LOCK:
+        return _read_pdf(raw)
+
+
+def _read_pdf(raw: bytes) -> dict:
     import pymupdf
 
     try:

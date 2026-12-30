@@ -10,6 +10,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from app.services.lw_import import PYMUPDF_LOCK
+
 HERE = Path(__file__).resolve().parent.parent
 LOGO = HERE / "static" / "ppis-logo.png"
 FONTS = HERE / "fonts"
@@ -313,6 +315,11 @@ th{background:#f2dcdb;text-align:left}
 
 
 def to_pdf(sheet: dict, view: dict) -> bytes:
+    with PYMUPDF_LOCK:
+        return _to_pdf(sheet, view)
+
+
+def _to_pdf(sheet: dict, view: dict) -> bytes:
     import pymupdf
 
     ws, key = blocks(sheet, view)
