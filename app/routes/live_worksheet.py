@@ -899,7 +899,7 @@ async def _verify_one(client, meta: dict, flag: dict, question) -> dict | None:
 async def _verify_flags(client, sheet: dict, flags: list[dict]) -> list[dict]:
     """Web-check each flag so recent facts the model doesn't know are not called wrong."""
     qs = {q["n"]: q for q in _for_check(sheet)["questions"]}
-    meta = {"today": _now()[:10], "grade": sheet.get("grade", ""), "subject": sheet.get("subject", "")}
+    meta = {"today": _now()[:10], **{k: sheet.get(k, "") for k in ("title", "grade", "subject", "topic", "instructions")}}
     done = await asyncio.gather(*(_verify_one(client, meta, f, qs.get(f["n"])) for f in flags[:20]))
     return [f for f in done if f] + flags[20:]
 
