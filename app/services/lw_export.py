@@ -119,7 +119,7 @@ def blocks(sheet: dict, view: dict) -> tuple[list, list]:
             k = " → ".join(q["items"])
         elif t == "sort":
             ws.append(("box", "Word box:   " + "   |   ".join(v["bank"])))
-            most = max(2, -(-len(v["bank"]) // len(v["groups"])))
+            most = max(2, *(len(g["items"]) for g in q["groups"]))
             ws.append(("table", v["groups"], [[""] * len(v["groups"]) for _ in range(most)], None))
             k = ";  ".join(f"{g['name']}: {', '.join(g['items'])}" for g in q["groups"])
         elif t == "label":
