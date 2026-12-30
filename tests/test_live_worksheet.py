@@ -595,3 +595,63 @@ def test_verify_flags_web_checks_only_factual_flags():
     assert [(f["n"], f["issue"]) for f in out] == [
         (2, "Change the answer to: Canberra."), (3, "spelling Wht"), (4, "it is Misri")]
     assert "" not in ai.searched
+
+
+def test_short_names_open_the_worksheet_and_stay_unique(client, monkeypatch):
+    monkeypatch.setenv("LW_APPROVAL", "off")
+    monkeypatch.setenv("LW_SHORT_BASE", "https://ws.ppi.school")
+    gk = {**SHEET, "subject": "General Knowledge", "grade": "Grade 7", "topic": "Current Affairs!"}
+    a = client.post("/api/lw/sheets", json={"sheet": gk}).json()
+    b = client.post("/api/lw/sheets", json={"sheet": gk}).json()
+    assert (a["slug"], b["slug"]) == ("gk7-current-affairs", "gk7-current-affairs-2")
+    assert lw.auto_slug({"subject": "Science (Physics)", "grade": "Grade 8", "topic": "Force and Pressure"}) == "physics8-force-and-pressure"
+    assert a["link"] == "https://ws.ppi.school/gk7-current-affairs"
+    assert a["edit"].startswith("https://ws.ppi.school/make?id=")
+    v = client.get("/api/lw/sheets/gk7-current-affairs").json()
+    assert v["id"] == a["id"]
+    r = client.post("/api/lw/sheets/gk7-current-affairs/submit", json={"student": "Riya", "answers": {"0": 1}})
+    assert r.status_code == 200
+    assert client.get(f"/api/lw/sheets/{a['id']}/results", params={"key": a["key"]}).json()["count"] == 1
+    # teacher renames; a taken or reserved name gets a number / fallback
+    c = client.post("/api/lw/sheets", json={"id": a["id"], "key": a["key"], "sheet": {**gk, "slug": "GK Quiz"}}).json()
+    assert c["slug"] == "gk-quiz"
+    d = client.post("/api/lw/sheets", json={"id": b["id"], "key": b["key"], "sheet": {**gk, "slug": "gk-quiz"}}).json()
+    assert d["slug"] == "gk-quiz-2"
+    e = client.post("/api/lw/sheets", json={"sheet": {**gk, "slug": "review"}}).json()
+    assert e["slug"] == "worksheet"
+    # saving again without a name keeps it
+    assert client.post("/api/lw/sheets", json={"id": a["id"], "key": a["key"], "sheet": gk}).json()["slug"] == "gk-quiz"
+
+
+def test_links_fall_back_to_github_pages_without_short_base(client, monkeypatch):
+    monkeypatch.delenv("LW_SHORT_BASE", raising=False)
+    a = client.post("/api/lw/sheets", json={"sheet": SHEET}).json()
+    assert a["link"] == f"{lw.PAGES}worksheet.html?id={a['id']}"
+
+
+def test_short_host_serves_pages(monkeypatch):
+    from app.routes import lw_short
+    got = []
+
+    async def fake(path):
+        got.append(path)
+        return 200, b"<html>" + path.encode(), "text/html; charset=utf-8"
+    monkeypatch.setattr(lw_short, "fetch_page", fake)
+    app = FastAPI()
+    app.add_middleware(lw_short.ShortHostMiddleware)
+
+    @app.get("/api/ping")
+    async def ping():
+        return {"ok": True}
+    c = TestClient(app)
+    h = {"host": "ws.ppi.school"}
+    assert c.get("/", headers=h).text == "<html>worksheet-maker.html"
+    assert c.get("/make?id=x&key=y", headers=h).text == "<html>worksheet-maker.html"
+    assert c.get("/review?key=k", headers=h).text == "<html>worksheet-review.html"
+    assert c.get("/gk7-current-affairs", headers=h).text == "<html>worksheet.html"
+    assert c.get("/ppis-logo.png", headers=h).text == "<html>ppis-logo.png"
+    assert c.get("/vendor/jszip.min.js", headers=h).text == "<html>vendor/jszip.min.js"
+    assert c.get("/a/../b.html", headers=h).status_code in (404, 200) and "../" not in "".join(got)
+    assert c.get("/api/ping", headers=h).json() == {"ok": True}
+    assert c.get("/gk7", headers={"host": "ppis-whatsapp-bot.fly.dev"}).status_code == 404
+    assert c.get("/gk7", headers={"host": "ppis-whatsapp-bot.fly.dev", "x-lw-host": "ppis-ws.fly.dev"}).text == "<html>worksheet.html"
