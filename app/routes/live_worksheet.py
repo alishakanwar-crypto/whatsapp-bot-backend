@@ -149,7 +149,9 @@ and exactly what to type or where, e.g. 'In the answer box, type: runs (not run)
 things but the box takes one answer. Change the question to: "What is fixing this called?" and keep
 the answer: delimitation.'
 
-Return ONLY JSON: {"flags": [{"n": 3, "issue": "..."}]}. Use [] when nothing is wrong."""
+When an issue says a fact, date, event, name, place or number is wrong, also give "search": a
+short web search query that would settle it (e.g. "18th BRICS summit host city").
+Return ONLY JSON: {"flags": [{"n": 3, "issue": "...", "search": "..."}]}. Use [] when nothing is wrong."""
 
 
 def _origin_ok(request: Request) -> bool:
@@ -860,32 +862,51 @@ async def self_check(sheet: dict) -> dict | None:
             continue
         issue = _s(f.get("issue"), 300)
         if 1 <= n <= total and issue:
-            flags.append({"n": n, "issue": issue})
+            flags.append({"n": n, "issue": issue, "search": _s(f.get("search"), 200)})
     if flags:
         flags = await _verify_flags(client, sheet, flags)
+    flags = [{"n": f["n"], "issue": f["issue"]} for f in flags]
     return {"flags": flags[:60], "at": _now()}
 
 
-VERIFY_SYSTEM = """You double-check one note an AI wrote about a question on a school worksheet before the
-teacher sees it. Your own knowledge is out of date; today's date is given. If the note says a fact,
-date, event, name, place, number or answer is wrong or "has not happened yet", search the web for it
-and decide from the results who is right. Drop the note only if the results show the worksheet is
-right. If the note is right, keep it, correcting its wording if needed. If you cannot confirm either
-way, keep it and start it with "Please double-check:". Keep notes about
-spelling, grammar, clarity, answer format or grade level unchanged, in simple words for a teacher.
-Return ONLY JSON, no other text: {"keep": true, "issue": "..."} or {"keep": false}."""
+VERIFY_SYSTEM = """An AI wrote a note saying a fact on a school worksheet is wrong. Your own knowledge is out
+of date, so decide ONLY from the web search results given (today's date is given too).
+- Results show the worksheet is right: {"keep": false}
+- Results show the note is right: {"keep": true, "issue": "<the note, corrected if needed, in simple words>"}
+- Results don't settle it: {"keep": true, "issue": "Please double-check: <the note>"}
+Return ONLY that JSON."""
 
 
-async def _verify_one(client, meta: dict, flag: dict, question) -> dict | None:
-    body = json.dumps({**meta, "question": question, "note": flag["issue"]}, ensure_ascii=False)
+async def _web_search(client, query: str, today: str) -> str:
     for model in CONVERT_MODELS:
         try:
             resp = await client.responses.create(
                 model=model, temperature=0, tools=[{"type": "web_search_preview"}], tool_choice="required",
-                instructions=VERIFY_SYSTEM, input=body, timeout=120,
+                input=f"{query} (today is {today})", timeout=120,
             )
-            text = resp.output_text or ""
-            out = json.loads(text[text.find("{"):text.rfind("}") + 1])
+            return resp.output_text or ""
+        except Exception as e:  # noqa: BLE001
+            logger.warning("lw search %s failed: %s", model, e)
+    return ""
+
+
+async def _verify_one(client, meta: dict, flag: dict, question) -> dict | None:
+    """Search the web for a factual flag, then keep, reword or drop it. Other flags pass unchanged."""
+    if not flag.get("search"):
+        return flag
+    found = await _web_search(client, flag["search"], meta["today"])
+    if not found:
+        return flag
+    body = json.dumps({**meta, "question": question, "note": flag["issue"], "search_results": found[:6000]},
+                      ensure_ascii=False)
+    for model in CONVERT_MODELS:
+        try:
+            resp = await client.chat.completions.create(
+                model=model, temperature=0, response_format={"type": "json_object"},
+                messages=[{"role": "system", "content": VERIFY_SYSTEM}, {"role": "user", "content": body}],
+                timeout=90,
+            )
+            out = json.loads(resp.choices[0].message.content or "{}")
             break
         except Exception as e:  # noqa: BLE001
             logger.warning("lw verify %s failed: %s", model, e)
@@ -893,11 +914,11 @@ async def _verify_one(client, meta: dict, flag: dict, question) -> dict | None:
         return flag
     if out.get("keep") is False:
         return None
-    return {"n": flag["n"], "issue": _s(out.get("issue"), 300) or flag["issue"]}
+    return {**flag, "issue": _s(out.get("issue"), 300) or flag["issue"]}
 
 
 async def _verify_flags(client, sheet: dict, flags: list[dict]) -> list[dict]:
-    """Web-check each flag so recent facts the model doesn't know are not called wrong."""
+    """Web-check factual flags so recent facts the model doesn't know are not called wrong."""
     qs = {q["n"]: q for q in _for_check(sheet)["questions"]}
     meta = {"today": _now()[:10], **{k: sheet.get(k, "") for k in ("title", "grade", "subject", "topic", "instructions")}}
     done = await asyncio.gather(*(_verify_one(client, meta, f, qs.get(f["n"])) for f in flags[:20]))
