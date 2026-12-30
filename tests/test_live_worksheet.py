@@ -191,7 +191,7 @@ def test_reviewer_email_sent_from_alisha_as_devin_never_info(client, monkeypatch
     assert sent == []
     monkeypatch.setenv("LW_SMTP_PASSWORD", "app-pw")
     client.post("/api/lw/sheets", json={"sheet": SHEET})
-    assert sent == [{"sender_name": "Devin", "smtp_user": "alisha.kanwar@ppischool.in", "smtp_password": "app-pw"}]
+    assert sent == [{"sender_name": "Alisha Kanwar", "smtp_user": "alisha.kanwar@ppischool.in", "smtp_password": "app-pw"}]
 
 
 def test_review_mail_subject_is_one_line():
@@ -229,7 +229,7 @@ def test_reviewer_email_goes_through_apps_script_webhook(client, monkeypatch):
     client.post("/api/lw/sheets", json={"sheet": SHEET})
     assert smtp == []
     url, body = posted[0]
-    assert url.endswith("/exec") and body["token"] == "tok" and body["name"] == "Devin"
+    assert url.endswith("/exec") and body["token"] == "tok" and body["name"] == "Alisha Kanwar"
     assert body["to"] == "alisha.kanwar@ppischool.in" and body["subject"].startswith("New worksheet to review")
 
 

@@ -927,6 +927,7 @@ async def _verify_flags(client, sheet: dict, flags: list[dict]) -> list[dict]:
 
 # ---------------------------------------------------------------- reviewer email
 
+MAIL_NAME = "Alisha Kanwar"
 PAGES = "https://alishakanwar-crypto.github.io/ppis-question-papers/"
 
 
@@ -955,13 +956,13 @@ def _review_mail(sheet: dict, again: bool) -> tuple[str, str]:
 
 
 async def _send_mail(to: str, subject: str, body: str) -> None:
-    """Send as "Devin" from Alisha's account: Apps Script web app if set, else SMTP. Never raises."""
+    """Send as "Alisha Kanwar" from Alisha's account: Apps Script web app if set, else SMTP. Never raises."""
     hook, token = os.getenv("LW_MAIL_WEBHOOK", ""), os.getenv("LW_MAIL_TOKEN", "")
     if hook and token:
         try:
             async with httpx.AsyncClient(timeout=30, follow_redirects=True) as c:
                 r = await c.post(hook, json={"token": token, "to": to, "subject": subject,
-                                             "body": body, "name": "Devin"})
+                                             "body": body, "name": MAIL_NAME})
             if r.text.strip() != "ok":
                 logger.warning("lw email webhook failed: %s %s", r.status_code, r.text[:200])
         except Exception as e:  # noqa: BLE001
@@ -973,7 +974,7 @@ async def _send_mail(to: str, subject: str, body: str) -> None:
         return
     try:
         from app.services.email_service import send_email_async
-        await send_email_async(to, subject, body, sender_name="Devin",
+        await send_email_async(to, subject, body, sender_name=MAIL_NAME,
                                smtp_user=user, smtp_password=password)
     except Exception as e:  # noqa: BLE001
         logger.warning("lw email failed: %s", e)
