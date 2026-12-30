@@ -556,3 +556,30 @@ def test_teacher_deletes_worksheet_and_attempts(client):
     assert client.get("/api/lw/review", params={"key": "rev-key"}).json()["sheets"] == []
     sid2 = client.post("/api/lw/sheets", json={"sheet": SHEET}).json()["id"]
     assert client.post(f"/api/lw/sheets/{sid2}/delete", json={"key": "rev-key"}).json()["ok"]
+
+
+class _FakeResponses:
+    def __init__(self, replies):
+        self.replies = replies
+
+    async def create(self, **kw):
+        note = json.loads(kw["input"])["note"]
+        r = self.replies[note]
+        if isinstance(r, Exception):
+            raise r
+        return type("R", (), {"output_text": r})()
+
+
+def test_verify_flags_drops_facts_the_web_proves_right():
+    sheet = {"grade": "Grade 7", "subject": "GK", "questions": [
+        {"type": "short", "q": "Who won the FIFA World Cup 2026?", "answer": ["Spain"]},
+        {"type": "short", "q": "Capital of Australia?", "answer": ["Sydney"]},
+        {"type": "short", "q": "Wht is ECI?", "answer": ["Election Commission of India"]}]}
+    flags = [{"n": 1, "issue": "not played yet"}, {"n": 2, "issue": "should be Canberra"},
+             {"n": 3, "issue": "spelling Wht"}]
+    client = type("C", (), {"responses": _FakeResponses({
+        "not played yet": 'Searched: Spain won. {"keep": false}',
+        "should be Canberra": '{"keep": true, "issue": "Change the answer to: Canberra."}',
+        "spelling Wht": RuntimeError("down")})})()
+    out = asyncio.run(lw._verify_flags(client, sheet, flags))
+    assert out == [{"n": 2, "issue": "Change the answer to: Canberra."}, {"n": 3, "issue": "spelling Wht"}]

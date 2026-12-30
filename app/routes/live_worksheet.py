@@ -861,7 +861,46 @@ async def self_check(sheet: dict) -> dict | None:
         issue = _s(f.get("issue"), 300)
         if 1 <= n <= total and issue:
             flags.append({"n": n, "issue": issue})
+    if flags:
+        flags = await _verify_flags(client, sheet, flags)
     return {"flags": flags[:60], "at": _now()}
+
+
+VERIFY_SYSTEM = """You double-check one note an AI wrote about a question on a school worksheet before the
+teacher sees it. Your own knowledge is out of date; today's date is given. If the note says a fact,
+date, event, name, place, number or answer is wrong or "has not happened yet", search the web for it
+and decide from the results who is right. Drop the note if the worksheet is right or the matter is
+uncertain. If the note is right, keep it, correcting its wording if needed. Keep notes about
+spelling, grammar, clarity, answer format or grade level unchanged, in simple words for a teacher.
+Return ONLY JSON, no other text: {"keep": true, "issue": "..."} or {"keep": false}."""
+
+
+async def _verify_one(client, meta: dict, flag: dict, question) -> dict | None:
+    body = json.dumps({**meta, "question": question, "note": flag["issue"]}, ensure_ascii=False)
+    for model in CONVERT_MODELS:
+        try:
+            resp = await client.responses.create(
+                model=model, temperature=0, tools=[{"type": "web_search_preview"}], tool_choice="required",
+                instructions=VERIFY_SYSTEM, input=body, timeout=120,
+            )
+            text = resp.output_text or ""
+            out = json.loads(text[text.find("{"):text.rfind("}") + 1])
+            break
+        except Exception as e:  # noqa: BLE001
+            logger.warning("lw verify %s failed: %s", model, e)
+    else:
+        return flag
+    if out.get("keep") is False:
+        return None
+    return {"n": flag["n"], "issue": _s(out.get("issue"), 300) or flag["issue"]}
+
+
+async def _verify_flags(client, sheet: dict, flags: list[dict]) -> list[dict]:
+    """Web-check each flag so recent facts the model doesn't know are not called wrong."""
+    qs = {q["n"]: q for q in _for_check(sheet)["questions"]}
+    meta = {"today": _now()[:10], "grade": sheet.get("grade", ""), "subject": sheet.get("subject", "")}
+    done = await asyncio.gather(*(_verify_one(client, meta, f, qs.get(f["n"])) for f in flags[:20]))
+    return [f for f in done if f] + flags[20:]
 
 
 # ---------------------------------------------------------------- reviewer email
