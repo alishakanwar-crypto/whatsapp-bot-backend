@@ -215,7 +215,8 @@ def slugify(t, n: int = 40) -> str:
 def auto_slug(sheet: dict) -> str:
     """e.g. General Knowledge, Grade 7, Current Affairs -> gk7-current-affairs"""
     subj = (sheet.get("subject") or "").strip().lower()
-    subj = SUBJ_SHORT.get(subj) or slugify(subj.split("(")[0]).split("-")[0]
+    inner = re.search(r"\(([^)]+)\)", subj)  # "Science (Physics)" -> physics
+    subj = SUBJ_SHORT.get(subj) or slugify(inner.group(1) if inner else subj).split("-")[0]
     g = re.search(r"\d+", sheet.get("grade") or "")
     grade = g.group() if g else slugify(sheet.get("grade"), 4)
     return "-".join(x for x in (subj + grade, slugify(sheet.get("topic") or sheet.get("title"), 30)) if x) or "worksheet"
@@ -983,7 +984,7 @@ async def _verify_flags(client, sheet: dict, flags: list[dict]) -> list[dict]:
 # ---------------------------------------------------------------- reviewer email
 
 MAIL_NAME = "Alisha Kanwar"
-PAGES = "https://alishakanwar-crypto.github.io/ppis-question-papers/"
+PAGES = os.getenv("LW_PAGES", "https://alishakanwar-crypto.github.io/ppis-question-papers/")
 
 
 def _review_mail(sheet: dict, again: bool) -> tuple[str, str]:

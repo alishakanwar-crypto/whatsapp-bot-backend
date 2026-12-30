@@ -1,0 +1,9 @@
+{
+	admin off
+}
+:8080 {
+	reverse_proxy https://ppis-whatsapp-bot.fly.dev {
+		header_up Host ppis-whatsapp-bot.fly.dev
+		header_up X-LW-Host {host}
+	}
+}

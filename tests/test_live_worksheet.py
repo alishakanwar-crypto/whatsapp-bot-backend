@@ -604,6 +604,7 @@ def test_short_names_open_the_worksheet_and_stay_unique(client, monkeypatch):
     a = client.post("/api/lw/sheets", json={"sheet": gk}).json()
     b = client.post("/api/lw/sheets", json={"sheet": gk}).json()
     assert (a["slug"], b["slug"]) == ("gk7-current-affairs", "gk7-current-affairs-2")
+    assert lw.auto_slug({"subject": "Science (Physics)", "grade": "Grade 8", "topic": "Force and Pressure"}) == "physics8-force-and-pressure"
     assert a["link"] == "https://ws.ppi.school/gk7-current-affairs"
     assert a["edit"].startswith("https://ws.ppi.school/make?id=")
     v = client.get("/api/lw/sheets/gk7-current-affairs").json()
