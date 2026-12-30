@@ -17,6 +17,8 @@ LOGO = HERE / "static" / "ppis-logo.png"
 FONTS = HERE / "fonts"
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
 BLANK = "__________"
+MAX_PIXELS = 25_000_000
+MAX_SIDE = 2000
 
 
 def _img_bytes(data_url: str) -> bytes | None:
@@ -25,7 +27,11 @@ def _img_bytes(data_url: str) -> bytes | None:
         return None
     try:
         im = Image.open(io.BytesIO(base64.b64decode(m.group(1))))
+        if im.width * im.height > MAX_PIXELS:
+            return None
+        im.draft("RGB", (MAX_SIDE, MAX_SIDE))
         im.load()
+        im.thumbnail((MAX_SIDE, MAX_SIDE))
     except Exception:
         return None
     return _png(im)
