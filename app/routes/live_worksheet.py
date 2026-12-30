@@ -131,8 +131,16 @@ Flag only real problems a student would hit:
 - an explanation ("why") that is wrong or does not match the answer;
 - spelling, grammar or punctuation mistakes in the question, options, answers or explanation;
 - a question that is unclear, gives away its answer, or is above/below the stated grade.
-Do not flag style preferences or things that are fine. Each issue: one short sentence in plain
-English that says what is wrong and the fix, e.g. 'Answer should be "runs", not "run".'
+Marking already ignores capitals, quotes, extra punctuation, articles, plurals and small spelling
+slips, and accepts a full sentence containing the answer. In a fill/short "answer" list each item is
+a separate accepted answer (the teacher types them with " / " between). Never flag capitals, quotes
+or formatting of answers.
+Do not flag style preferences or things that are fine.
+Write each issue for a busy teacher who is not technical: one or two short sentences in simple
+English, no jargon (never say "expand", "variants", "case", "string" or "type"). Say what to change
+and exactly what to type or where, e.g. 'In the answer box, type: runs (not run).' or 'This asks two
+things but the box takes one answer. Change the question to: "What is fixing this called?" and keep
+the answer: delimitation.'
 
 Return ONLY JSON: {"flags": [{"n": 3, "issue": "..."}]}. Use [] when nothing is wrong."""
 
