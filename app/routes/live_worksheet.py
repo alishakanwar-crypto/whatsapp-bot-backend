@@ -48,6 +48,11 @@ def approval_on() -> bool:
     return os.getenv("LW_APPROVAL", "on").strip().lower() not in ("off", "0", "false", "no")
 
 
+def auto_approve_on() -> bool:
+    """LW_AUTO_APPROVE=on opens a worksheet straight away when the AI self-check ran and found nothing."""
+    return os.getenv("LW_AUTO_APPROVE", "off").strip().lower() in ("on", "1", "true", "yes")
+
+
 def _open(row) -> bool:
     return row["status"] == "approved" or not approval_on()
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -906,7 +911,7 @@ async def _notify_reviewer(sheet: dict, again: bool) -> None:
     await _send_mail(to, subject, body)
 
 
-def _teacher_mail(sheet: dict, sid: str, edit_key: str, status: str, comment: str) -> tuple[str, str]:
+def _teacher_mail(sheet: dict, sid: str, edit_key: str, status: str, comment: str, auto: bool = False) -> tuple[str, str]:
     title = sheet.get("title") or sheet.get("topic") or "Untitled worksheet"
     what = " · ".join(x for x in (sheet.get("grade"), sheet.get("subject")) if x)
     name = f" ({what})" if what else ""
@@ -914,7 +919,8 @@ def _teacher_mail(sheet: dict, sid: str, edit_key: str, status: str, comment: st
     hi = f"Dear {sheet['teacher']}," if sheet.get("teacher") else "Dear Teacher,"
     if status == "approved":
         subject = f"Worksheet approved: {title}{name}"
-        lines = [hi, "", f"Your Retain Bridge worksheet \"{title}\"{name} has been approved. Students can open it now.", "",
+        how = "passed the automatic check and is approved" if auto else "has been approved"
+        lines = [hi, "", f"Your Retain Bridge worksheet \"{title}\"{name} {how}. Students can open it now.", "",
                  f"Student link to share: {PAGES}worksheet.html?id={sid}"]
         if comment:
             lines += ["", f"Reviewer's note: {comment}"]
@@ -950,6 +956,7 @@ async def lw_save(request: Request):
             return _err("You can't edit this worksheet from here.", 403)
     sheet["check"] = await self_check(sheet)
     now, reviewer = _now(), False
+    clean = sheet["check"] is not None and not sheet["check"]["flags"]
     db = await _db()
     try:
         if sid:
@@ -958,22 +965,34 @@ async def lw_save(request: Request):
             if row is None or not _can_edit(row, key):
                 return _err("You can't edit this worksheet from here.", 403)
             reviewer = bool(review_key()) and secrets.compare_digest(key, review_key())
-            status = row["status"] if reviewer else "submitted"
-            await db.execute("UPDATE lw_sheets SET data = ?, status = ?, updated_at = ? WHERE id = ?",
-                             (json.dumps(sheet, ensure_ascii=False), status, now, sid))
+            auto = not reviewer and clean and approval_on() and auto_approve_on()
+            if reviewer and json.loads(row["data"]).get("auto_at"):
+                sheet["auto_at"] = json.loads(row["data"])["auto_at"]
+            elif auto:
+                sheet["auto_at"] = now
+            status = row["status"] if reviewer else ("approved" if auto else "submitted")
+            comment = row["comment"] if reviewer else ""
+            await db.execute("UPDATE lw_sheets SET data = ?, status = ?, comment = ?, updated_at = ? WHERE id = ?",
+                             (json.dumps(sheet, ensure_ascii=False), status, comment, now, sid))
             key = row["edit_key"] if not reviewer else key
         else:
-            sid, key, status = new_id(), secrets.token_urlsafe(18), "submitted"
+            auto = clean and approval_on() and auto_approve_on()
+            if auto:
+                sheet["auto_at"] = now
+            sid, key, status = new_id(), secrets.token_urlsafe(18), "approved" if auto else "submitted"
             await db.execute(
                 "INSERT INTO lw_sheets (id, edit_key, data, status, comment, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
                 (sid, key, json.dumps(sheet, ensure_ascii=False), status, "", now, now))
         await db.commit()
     finally:
         await db.close()
-    if not reviewer:
+    edit_key = row["edit_key"] if data.get("id") else key
+    if auto and sheet.get("email"):
+        asyncio.create_task(_send_mail(sheet["email"], *_teacher_mail(sheet, sid, edit_key, "approved", "", auto=True)))
+    elif not reviewer and not auto:
         asyncio.create_task(_notify_reviewer(sheet, again=bool(data.get("id"))))
     return {"id": sid, "key": key, "status": status, "questions": len(sheet["questions"]),
-            "check": sheet["check"], "approval": approval_on()}
+            "check": sheet["check"], "approval": approval_on(), "auto": auto}
 
 
 @router.get("/api/lw/sheets/{sid}")
@@ -1133,7 +1152,7 @@ async def lw_review_list(key: str = ""):
         d = json.loads(r["data"])
         out.append({"id": r["id"], "status": r["status"], "comment": r["comment"], "attempts": r["n"],
                     "created_at": r["created_at"], "updated_at": r["updated_at"],
-                    "questions": len(d.get("questions", [])), "check": d.get("check"),
+                    "questions": len(d.get("questions", [])), "check": d.get("check"), "auto_at": d.get("auto_at", ""),
                     **{k: d.get(k, "") for k in ("title", "grade", "subject", "topic", "teacher", "concept", "chapter", "email")}})
     return {"sheets": out}
 
@@ -1161,8 +1180,9 @@ async def lw_review(sid: str, request: Request):
             return _err("The teacher changed this worksheet after you opened the list. Refresh and check it again.", 409)
         sheet = json.loads(row["data"])
         email = clean_email(data.get("email")) or sheet.get("email", "")
-        if email != sheet.get("email", ""):
+        if email != sheet.get("email", "") or sheet.get("auto_at"):
             sheet["email"] = email
+            sheet.pop("auto_at", None)
             await db.execute("UPDATE lw_sheets SET data = ? WHERE id = ?", (json.dumps(sheet, ensure_ascii=False), sid))
         await db.execute("UPDATE lw_sheets SET status = ?, comment = ? WHERE id = ?", (status, comment, sid))
         await db.commit()
@@ -1171,3 +1191,56 @@ async def lw_review(sid: str, request: Request):
     if email and status in ("approved", "changes"):
         asyncio.create_task(_send_mail(email, *_teacher_mail(sheet, sid, row["edit_key"], status, comment)))
     return {"ok": True, "status": status, "emailed": email if status in ("approved", "changes") else ""}
+
+
+# ---------------------------------------------------------------- daily review email
+
+def digest_mail(rows, now: datetime) -> tuple[str, str] | None:
+    """Daily email to the reviewer: worksheets waiting, and those approved automatically in the last day."""
+    since = (now - timedelta(days=1)).strftime("%Y-%m-%d %H:%M")
+    waiting, auto = [], []
+    for r in rows:
+        d = json.loads(r["data"])
+        title = d.get("title") or d.get("topic") or "Untitled worksheet"
+        what = ", ".join(x for x in (d.get("teacher"), d.get("grade"), d.get("subject")) if x)
+        line = f"- {title}" + (f" ({what})" if what else "")
+        if r["status"] == "submitted":
+            chk = d.get("check")
+            note = "self-check did not run" if chk is None else (f"{len(chk['flags'])} possible problem(s)" if chk["flags"] else "")
+            waiting.append(line + (f": {note}" if note else ""))
+        elif r["status"] == "approved" and d.get("auto_at", "") >= since:
+            auto.append(line)
+    if not waiting and not auto:
+        return None
+    subject = f"Live Worksheets: {len(waiting)} waiting for review, {len(auto)} approved automatically"
+    lines = ["Good afternoon,", ""]
+    if waiting:
+        lines += [f"Waiting for your review ({len(waiting)}):", *waiting, ""]
+    if auto:
+        lines += [f"Approved automatically in the last 24 hours ({len(auto)}). Students can already open these;",
+                  "glance through them and send back any that need changes:", *auto, ""]
+    lines.append(f"Your review page: {PAGES}worksheet-review.html?key={review_key()}")
+    return subject, "\n".join(lines)
+
+
+async def send_digest() -> None:
+    to = os.getenv("LW_NOTIFY_EMAIL", "alisha.kanwar@ppischool.in")
+    if not to or not review_key() or os.getenv("LW_DIGEST", "on").strip().lower() in ("off", "0", "false", "no"):
+        return
+    db = await _db()
+    try:
+        cur = await db.execute("SELECT status, data FROM lw_sheets ORDER BY updated_at")
+        rows = await cur.fetchall()
+    finally:
+        await db.close()
+    mail = digest_mail(rows, datetime.now(IST))
+    if mail:
+        await _send_mail(to, *mail)
+
+
+def send_digest_sync() -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(send_digest())
+    finally:
+        loop.close()
