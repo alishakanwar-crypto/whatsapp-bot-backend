@@ -481,6 +481,16 @@ def start_scheduler() -> None:
     )
     logger.info("Scheduled daily snapshot audit at 20:00 IST")
 
+    # --- Live Worksheets daily review email (13:00 IST) ---
+    from app.routes.live_worksheet import send_digest_sync as lw_send_digest_sync
+    scheduler.add_job(
+        lw_send_digest_sync,
+        trigger=CronTrigger(hour=13, minute=0, timezone=SNAPSHOT_AUDIT_IST),
+        id="lw_review_digest",
+        replace_existing=True,
+    )
+    logger.info("Scheduled Live Worksheets daily review email at 13:00 IST")
+
     # --- Teacher Homework Email Polling ---
     # Poll info@ppischool.in IMAP inbox every 60 minutes (was 30 — caused OOM on 256MB)
     # The poll itself now has memory guards and processes max 2 emails per run.

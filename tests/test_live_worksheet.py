@@ -480,3 +480,79 @@ def test_reviewer_email_can_be_switched_off_while_teacher_email_stays(client, mo
     sid = client.post("/api/lw/sheets", json={"sheet": {**SHEET, "email": "t@ppischool.in"}}).json()["id"]
     client.post(f"/api/lw/sheets/{sid}/review", json={"key": "rev-key", "status": "approved"})
     assert sent == ["t@ppischool.in"]
+
+
+def _with_check(monkeypatch, flags):
+    async def fake_check(sheet):
+        return None if flags is None else {"flags": flags, "at": "now"}
+    monkeypatch.setattr(lw, "self_check", fake_check)
+
+
+def test_auto_approve_only_clean_checked_worksheets(client, monkeypatch):
+    sent = []
+
+    async def fake_mail(to, subject, body):
+        sent.append((to, subject, body))
+
+    monkeypatch.setattr(lw, "_send_mail", fake_mail)
+    monkeypatch.setenv("LW_NOTIFY_REVIEWER", "off")
+    sheet = {**SHEET, "title": "Nouns", "email": "t@ppischool.in"}
+    _with_check(monkeypatch, [])
+    r = client.post("/api/lw/sheets", json={"sheet": sheet}).json()
+    assert r["status"] == "submitted" and r["auto"] is False  # switch is off by default
+    monkeypatch.setenv("LW_AUTO_APPROVE", "on")
+    r = client.post("/api/lw/sheets", json={"sheet": sheet}).json()
+    sid, key = r["id"], r["key"]
+    assert r["status"] == "approved" and r["auto"] is True
+    assert client.get(f"/api/lw/sheets/{sid}").status_code == 200
+    assert sent[-1][0] == "t@ppischool.in" and "passed the automatic check" in sent[-1][2]
+    lst = client.get("/api/lw/review", params={"key": "rev-key"}).json()["sheets"]
+    assert next(s for s in lst if s["id"] == sid)["auto_at"]
+    # flagged or unchecked edits close it and wait for the reviewer
+    _with_check(monkeypatch, [{"n": 1, "issue": "Answer is wrong."}])
+    assert client.post("/api/lw/sheets", json={"id": sid, "key": key, "sheet": sheet}).json()["status"] == "submitted"
+    assert client.get(f"/api/lw/sheets/{sid}").status_code == 423
+    _with_check(monkeypatch, None)
+    assert client.post("/api/lw/sheets", json={"id": sid, "key": key, "sheet": sheet}).json()["status"] == "submitted"
+    _with_check(monkeypatch, [])
+    assert client.post("/api/lw/sheets", json={"id": sid, "key": key, "sheet": sheet}).json()["status"] == "approved"
+    # reviewer can still send an auto-approved worksheet back; the auto mark goes
+    client.post(f"/api/lw/sheets/{sid}/review", json={"key": "rev-key", "status": "changes", "comment": "Q1"})
+    assert client.get(f"/api/lw/sheets/{sid}").status_code == 423
+    lst = client.get("/api/lw/review", params={"key": "rev-key"}).json()["sheets"]
+    assert next(s for s in lst if s["id"] == sid)["auto_at"] == ""
+    monkeypatch.setenv("LW_APPROVAL", "off")
+    assert client.post("/api/lw/sheets", json={"sheet": sheet}).json()["auto"] is False
+
+
+def test_daily_digest_lists_waiting_and_auto_approved():
+    from datetime import datetime
+    now = datetime(2027, 1, 5, 15, 0, tzinfo=lw.IST)
+    rows = [
+        {"status": "submitted", "data": json.dumps({"title": "Nouns", "teacher": "Ms. P", "grade": "Grade 4", "check": {"flags": [{"n": 2, "issue": "x"}]}})},
+        {"status": "submitted", "data": json.dumps({"title": "Verbs", "check": None})},
+        {"status": "approved", "data": json.dumps({"title": "Plants", "auto_at": "2027-01-05 09:00"})},
+        {"status": "approved", "data": json.dumps({"title": "Old", "auto_at": "2027-01-01 09:00"})},
+        {"status": "approved", "data": json.dumps({"title": "Manual"})},
+        {"status": "changes", "data": json.dumps({"title": "Back"})},
+    ]
+    subject, body = lw.digest_mail(rows, now)
+    assert subject == "Live Worksheets: 2 waiting for review, 1 approved automatically"
+    assert "Nouns (Ms. P, Grade 4): 1 possible problem(s)" in body and "Verbs: self-check did not run" in body
+    assert "Plants" in body and "Old" not in body and "Manual" not in body and "Back" not in body
+    assert "worksheet-review.html?key=" in body
+    assert lw.digest_mail(rows[3:], now) is None
+
+
+def test_teacher_deletes_worksheet_and_attempts(client):
+    r = client.post("/api/lw/sheets", json={"sheet": SHEET}).json()
+    sid, key = r["id"], r["key"]
+    client.post(f"/api/lw/sheets/{sid}/review", json={"key": "rev-key", "status": "approved"})
+    client.post(f"/api/lw/sheets/{sid}/submit", json={"student": "Riya", "cls": "6", "section": "A", "answers": {"0": 1}})
+    assert client.post(f"/api/lw/sheets/{sid}/delete", json={"key": "wrong"}).status_code == 403
+    assert client.post(f"/api/lw/sheets/{sid}/delete", json={"key": key}).json()["ok"]
+    assert client.get(f"/api/lw/sheets/{sid}").status_code == 404
+    assert client.post(f"/api/lw/sheets/{sid}/delete", json={"key": key}).status_code == 404
+    assert client.get("/api/lw/review", params={"key": "rev-key"}).json()["sheets"] == []
+    sid2 = client.post("/api/lw/sheets", json={"sheet": SHEET}).json()["id"]
+    assert client.post(f"/api/lw/sheets/{sid2}/delete", json={"key": "rev-key"}).json()["ok"]
