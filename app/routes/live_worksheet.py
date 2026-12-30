@@ -869,8 +869,9 @@ async def self_check(sheet: dict) -> dict | None:
 VERIFY_SYSTEM = """You double-check one note an AI wrote about a question on a school worksheet before the
 teacher sees it. Your own knowledge is out of date; today's date is given. If the note says a fact,
 date, event, name, place, number or answer is wrong or "has not happened yet", search the web for it
-and decide from the results who is right. Drop the note if the worksheet is right or the matter is
-uncertain. If the note is right, keep it, correcting its wording if needed. Keep notes about
+and decide from the results who is right. Drop the note only if the results show the worksheet is
+right. If the note is right, keep it, correcting its wording if needed. If you cannot confirm either
+way, keep it and start it with "Please double-check:". Keep notes about
 spelling, grammar, clarity, answer format or grade level unchanged, in simple words for a teacher.
 Return ONLY JSON, no other text: {"keep": true, "issue": "..."} or {"keep": false}."""
 
