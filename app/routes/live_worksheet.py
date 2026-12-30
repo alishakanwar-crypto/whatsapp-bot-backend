@@ -138,8 +138,9 @@ or formatting of answers.
 Your knowledge stops at your training date, and worksheets often cover recent current affairs.
 Never call a fact about an event, award, summit, match or result from 2024 onwards wrong just
 because you do not know it, and never flag who currently holds an office (President, Vice-President,
-Prime Minister, Chief Justice, CEC, governors, chief ministers, ministers, heads of organisations or
-countries): these change after your training. Assume the teacher is right. Flag such a fact only if
+Prime Minister, Chief Justice, CEC, governors, chief ministers, ministers, secretaries such as the
+Foreign Secretary, service chiefs, RBI Governor, heads of organisations or countries): these change
+after your training. Assume the teacher is right. Flag such a fact only if
 the worksheet contradicts itself.
 Do not flag style preferences or things that are fine.
 Write each issue for a busy teacher who is not technical: one or two short sentences in simple
@@ -148,7 +149,9 @@ and exactly what to type or where, e.g. 'In the answer box, type: runs (not run)
 things but the box takes one answer. Change the question to: "What is fixing this called?" and keep
 the answer: delimitation.'
 
-Return ONLY JSON: {"flags": [{"n": 3, "issue": "..."}]}. Use [] when nothing is wrong."""
+When an issue says a fact, date, event, name, place or number is wrong, also give "search": a
+short web search query that would settle it (e.g. "18th BRICS summit host city").
+Return ONLY JSON: {"flags": [{"n": 3, "issue": "...", "search": "..."}]}. Use [] when nothing is wrong."""
 
 
 def _origin_ok(request: Request) -> bool:
@@ -859,8 +862,67 @@ async def self_check(sheet: dict) -> dict | None:
             continue
         issue = _s(f.get("issue"), 300)
         if 1 <= n <= total and issue:
-            flags.append({"n": n, "issue": issue})
+            flags.append({"n": n, "issue": issue, "search": _s(f.get("search"), 200)})
+    if flags:
+        flags = await _verify_flags(client, sheet, flags)
+    flags = [{"n": f["n"], "issue": f["issue"]} for f in flags]
     return {"flags": flags[:60], "at": _now()}
+
+
+VERIFY_SYSTEM = """An AI wrote a note saying a fact on a school worksheet is wrong. Your own knowledge is out
+of date, so decide ONLY from the web search results given (today's date is given too).
+- Results show the worksheet is right: {"keep": false}
+- Results show the note is right: {"keep": true, "issue": "<the note, corrected if needed, in simple words>"}
+- Results don't settle it: {"keep": true, "issue": "Please double-check: <the note>"}
+Return ONLY that JSON."""
+
+
+async def _web_search(client, query: str, today: str) -> str:
+    for model in CONVERT_MODELS:
+        try:
+            resp = await client.responses.create(
+                model=model, temperature=0, tools=[{"type": "web_search_preview"}], tool_choice="required",
+                input=f"{query} (today is {today})", timeout=120,
+            )
+            return resp.output_text or ""
+        except Exception as e:  # noqa: BLE001
+            logger.warning("lw search %s failed: %s", model, e)
+    return ""
+
+
+async def _verify_one(client, meta: dict, flag: dict, question) -> dict | None:
+    """Search the web for a factual flag, then keep, reword or drop it. Other flags pass unchanged."""
+    if not flag.get("search"):
+        return flag
+    found = await _web_search(client, flag["search"], meta["today"])
+    if not found:
+        return flag
+    body = json.dumps({**meta, "question": question, "note": flag["issue"], "search_results": found[:6000]},
+                      ensure_ascii=False)
+    for model in CONVERT_MODELS:
+        try:
+            resp = await client.chat.completions.create(
+                model=model, temperature=0, response_format={"type": "json_object"},
+                messages=[{"role": "system", "content": VERIFY_SYSTEM}, {"role": "user", "content": body}],
+                timeout=90,
+            )
+            out = json.loads(resp.choices[0].message.content or "{}")
+            break
+        except Exception as e:  # noqa: BLE001
+            logger.warning("lw verify %s failed: %s", model, e)
+    else:
+        return flag
+    if out.get("keep") is False:
+        return None
+    return {**flag, "issue": _s(out.get("issue"), 300) or flag["issue"]}
+
+
+async def _verify_flags(client, sheet: dict, flags: list[dict]) -> list[dict]:
+    """Web-check factual flags so recent facts the model doesn't know are not called wrong."""
+    qs = {q["n"]: q for q in _for_check(sheet)["questions"]}
+    meta = {"today": _now()[:10], **{k: sheet.get(k, "") for k in ("title", "grade", "subject", "topic", "instructions")}}
+    done = await asyncio.gather(*(_verify_one(client, meta, f, qs.get(f["n"])) for f in flags[:20]))
+    return [f for f in done if f] + flags[20:]
 
 
 # ---------------------------------------------------------------- reviewer email

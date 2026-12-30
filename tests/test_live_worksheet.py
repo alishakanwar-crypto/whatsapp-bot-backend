@@ -556,3 +556,42 @@ def test_teacher_deletes_worksheet_and_attempts(client):
     assert client.get("/api/lw/review", params={"key": "rev-key"}).json()["sheets"] == []
     sid2 = client.post("/api/lw/sheets", json={"sheet": SHEET}).json()["id"]
     assert client.post(f"/api/lw/sheets/{sid2}/delete", json={"key": "rev-key"}).json()["ok"]
+
+
+class _FakeAI:
+    def __init__(self, found, verdicts):
+        self.found, self.verdicts, self.searched = found, verdicts, []
+        self.responses = type("Rs", (), {"create": self._search})()
+        self.chat = type("Ch", (), {"completions": type("Co", (), {"create": self._judge})()})()
+
+    async def _search(self, **kw):
+        q = kw["input"].split(" (today")[0]
+        self.searched.append(q)
+        if isinstance(self.found[q], Exception):
+            raise self.found[q]
+        return type("R", (), {"output_text": self.found[q]})()
+
+    async def _judge(self, **kw):
+        note = json.loads(kw["messages"][1]["content"])["note"]
+        msg = type("M", (), {"content": self.verdicts[note]})()
+        return type("R", (), {"choices": [type("Ch", (), {"message": msg})()]})()
+
+
+def test_verify_flags_web_checks_only_factual_flags():
+    sheet = {"grade": "Grade 7", "subject": "GK", "questions": [
+        {"type": "short", "q": "Who won the FIFA World Cup 2026?", "answer": ["Spain"]},
+        {"type": "short", "q": "Capital of Australia?", "answer": ["Sydney"]},
+        {"type": "short", "q": "Wht is ECI?", "answer": ["Election Commission of India"]},
+        {"type": "short", "q": "Who is the Foreign Secretary?", "answer": ["Pavan Kapoor"]}]}
+    flags = [{"n": 1, "issue": "not played yet", "search": "world cup 2026 winner"},
+             {"n": 2, "issue": "should be Canberra", "search": "capital of australia"},
+             {"n": 3, "issue": "spelling Wht", "search": ""},
+             {"n": 4, "issue": "it is Misri", "search": "foreign secretary india"}]
+    ai = _FakeAI({"world cup 2026 winner": "Spain won", "capital of australia": "Canberra",
+                  "foreign secretary india": RuntimeError("down")},
+                 {"not played yet": '{"keep": false}',
+                  "should be Canberra": '{"keep": true, "issue": "Change the answer to: Canberra."}'})
+    out = asyncio.run(lw._verify_flags(ai, sheet, flags))
+    assert [(f["n"], f["issue"]) for f in out] == [
+        (2, "Change the answer to: Canberra."), (3, "spelling Wht"), (4, "it is Misri")]
+    assert "" not in ai.searched
