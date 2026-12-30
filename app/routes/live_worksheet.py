@@ -34,7 +34,7 @@ logger = logging.getLogger("live_worksheet")
 router = APIRouter()
 
 ALLOWED_ORIGIN = "https://alishakanwar-crypto.github.io"
-SHORT_HOST = os.getenv("LW_SHORT_HOST", "ws.ppi.school")
+SHORT_HOSTS = {h.strip().lower() for h in os.getenv("LW_SHORT_HOSTS", "ws.ppi.school,ppis-ws.fly.dev").split(",") if h.strip()}
 LOCAL_ORIGIN = re.compile(r"^http://(?:localhost|127\.0\.0\.1)(?::\d+)?$")
 MAX_SHEET = 4_000_000
 MAX_TEXT = 60_000
@@ -157,7 +157,7 @@ Return ONLY JSON: {"flags": [{"n": 3, "issue": "...", "search": "..."}]}. Use []
 
 def _origin_ok(request: Request) -> bool:
     o = request.headers.get("origin", "")
-    return o in (ALLOWED_ORIGIN, f"https://{SHORT_HOST}") or bool(LOCAL_ORIGIN.match(o))
+    return o == ALLOWED_ORIGIN or o.removeprefix("https://") in SHORT_HOSTS or bool(LOCAL_ORIGIN.match(o))
 
 
 def _ip(request: Request) -> str:

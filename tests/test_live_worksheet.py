@@ -653,3 +653,4 @@ def test_short_host_serves_pages(monkeypatch):
     assert c.get("/a/../b.html", headers=h).status_code in (404, 200) and "../" not in "".join(got)
     assert c.get("/api/ping", headers=h).json() == {"ok": True}
     assert c.get("/gk7", headers={"host": "ppis-whatsapp-bot.fly.dev"}).status_code == 404
+    assert c.get("/gk7", headers={"host": "ppis-whatsapp-bot.fly.dev", "x-lw-host": "ppis-ws.fly.dev"}).text == "<html>worksheet.html"

@@ -1,4 +1,4 @@
-"""Serves the Live Worksheets pages on the school's short domain (ws.ppi.school).
+"""Serves the Live Worksheets pages on the short addresses (ws.ppi.school, ppis-ws.fly.dev).
 
   /                 -> Maker page          /make?id=..&key=..  -> teacher's edit link
   /review?key=..    -> review page         /<name>             -> student worksheet (name or id)
@@ -14,7 +14,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
-from app.routes.live_worksheet import PAGES, SHORT_HOST
+from app.routes.live_worksheet import PAGES, SHORT_HOSTS
 
 PAGE_FOR = {"": "worksheet-maker.html", "make": "worksheet-maker.html", "review": "worksheet-review.html"}
 FILE = re.compile(r"^[a-z0-9][a-z0-9_-]*(?:/[a-z0-9][a-z0-9_.-]*)*\.[a-z0-9]+$")
@@ -53,8 +53,9 @@ def page_for(path: str) -> str | None:
 
 class ShortHostMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        host = request.headers.get("host", "").split(":")[0].lower()
-        if host != SHORT_HOST or request.url.path.startswith("/api/"):
+        # the ppis-ws.fly.dev proxy passes the address the visitor typed in X-LW-Host
+        host = (request.headers.get("x-lw-host") or request.headers.get("host", "")).split(":")[0].lower()
+        if host not in SHORT_HOSTS or request.url.path.startswith("/api/"):
             return await call_next(request)
         if request.method not in ("GET", "HEAD"):
             return Response(status_code=405)
