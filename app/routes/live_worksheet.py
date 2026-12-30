@@ -34,6 +34,7 @@ logger = logging.getLogger("live_worksheet")
 router = APIRouter()
 
 ALLOWED_ORIGIN = "https://alishakanwar-crypto.github.io"
+SHORT_HOST = os.getenv("LW_SHORT_HOST", "ws.ppi.school")
 LOCAL_ORIGIN = re.compile(r"^http://(?:localhost|127\.0\.0\.1)(?::\d+)?$")
 MAX_SHEET = 4_000_000
 MAX_TEXT = 60_000
@@ -156,7 +157,7 @@ Return ONLY JSON: {"flags": [{"n": 3, "issue": "...", "search": "..."}]}. Use []
 
 def _origin_ok(request: Request) -> bool:
     o = request.headers.get("origin", "")
-    return o == ALLOWED_ORIGIN or bool(LOCAL_ORIGIN.match(o))
+    return o in (ALLOWED_ORIGIN, f"https://{SHORT_HOST}") or bool(LOCAL_ORIGIN.match(o))
 
 
 def _ip(request: Request) -> str:
@@ -201,6 +202,55 @@ def review_key() -> str:
     return os.getenv("LW_REVIEW_KEY", "")
 
 
+SUBJ_SHORT = {"general knowledge": "gk", "mathematics": "maths", "social science": "sst", "computer science": "cs",
+              "artificial intelligence": "ai", "environmental studies": "evs", "information technology": "it"}
+RESERVED = {"make", "review", "api", "docs", "redoc", "vendor", "index", "static", "health", "worksheet"}
+
+
+def slugify(t, n: int = 40) -> str:
+    t = unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", t).strip("-")[:n].strip("-")
+
+
+def auto_slug(sheet: dict) -> str:
+    """e.g. General Knowledge, Grade 7, Current Affairs -> gk7-current-affairs"""
+    subj = (sheet.get("subject") or "").strip().lower()
+    subj = SUBJ_SHORT.get(subj) or slugify(subj.split("(")[0]).split("-")[0]
+    g = re.search(r"\d+", sheet.get("grade") or "")
+    grade = g.group() if g else slugify(sheet.get("grade"), 4)
+    return "-".join(x for x in (subj + grade, slugify(sheet.get("topic") or sheet.get("title"), 30)) if x) or "worksheet"
+
+
+async def _free_slug(db, want: str, sid: str) -> str:
+    base = want if want and want not in RESERVED else "worksheet"
+    for i in range(1, 500):
+        cand = base if i == 1 else f"{base[:37]}-{i}"
+        cur = await db.execute("SELECT 1 FROM lw_sheets WHERE (slug = ? OR id = ?) AND id != ?", (cand, cand, sid))
+        if not await cur.fetchone():
+            return cand
+    return new_id()
+
+
+def short_base() -> str:
+    """Set LW_SHORT_BASE (e.g. https://ws.ppi.school) once its DNS works; until then links stay on GitHub Pages."""
+    return os.getenv("LW_SHORT_BASE", "").strip().rstrip("/")
+
+
+def student_link(sid: str, slug: str = "") -> str:
+    b = short_base()
+    return f"{b}/{slug or sid}" if b else f"{PAGES}worksheet.html?id={sid}"
+
+
+def edit_link(sid: str, key: str) -> str:
+    b = short_base()
+    return f"{b}/make?id={sid}&key={key}" if b else f"{PAGES}worksheet-maker.html?id={sid}&key={key}"
+
+
+def review_link() -> str:
+    b = short_base()
+    return f"{b}/review?key={review_key()}" if b else f"{PAGES}worksheet-review.html?key={review_key()}"
+
+
 async def _db():
     global _ready
     db = await get_db()
@@ -229,6 +279,10 @@ async def _db():
             );
             CREATE INDEX IF NOT EXISTS lw_attempts_sheet ON lw_attempts(sheet_id);
         """)
+        cur = await db.execute("PRAGMA table_info(lw_sheets)")
+        if "slug" not in [c[1] for c in await cur.fetchall()]:
+            await db.execute("ALTER TABLE lw_sheets ADD COLUMN slug TEXT")
+        await db.execute("CREATE UNIQUE INDEX IF NOT EXISTS lw_sheets_slug ON lw_sheets(slug)")
         await db.commit()
         _ready = True
     return db
@@ -688,7 +742,8 @@ def mark(sheet: dict, answers: dict, tries: dict | None = None) -> tuple[list[di
 async def _load(sid: str):
     db = await _db()
     try:
-        cur = await db.execute("SELECT * FROM lw_sheets WHERE id = ?", (sid,))
+        cur = await db.execute("SELECT * FROM lw_sheets WHERE id = ? OR slug = ? ORDER BY id = ? DESC",
+                               (sid, sid.lower(), sid))
         row = await cur.fetchone()
     finally:
         await db.close()
@@ -951,7 +1006,7 @@ def _review_mail(sheet: dict, again: bool) -> tuple[str, str]:
     else:
         lines.append(f"Self-check: {len(chk['flags'])} possible problem(s):")
         lines += [f"  Q{f['n']}: {f['issue']}" for f in chk["flags"][:20]]
-    lines += ["", f"Open your review page to try it and approve it: {PAGES}worksheet-review.html?key={review_key()}"]
+    lines += ["", f"Open your review page to try it and approve it: {review_link()}"]
     return " ".join(subject.split())[:200], "\n".join(lines)
 
 
@@ -992,13 +1047,13 @@ def _teacher_mail(sheet: dict, sid: str, edit_key: str, status: str, comment: st
     title = sheet.get("title") or sheet.get("topic") or "Untitled worksheet"
     what = " · ".join(x for x in (sheet.get("grade"), sheet.get("subject")) if x)
     name = f" ({what})" if what else ""
-    edit = f"{PAGES}worksheet-maker.html?id={sid}&key={edit_key}"
+    edit = edit_link(sid, edit_key)
     hi = f"Dear {sheet['teacher']}," if sheet.get("teacher") else "Dear Teacher,"
     if status == "approved":
         subject = f"Worksheet approved: {title}{name}"
         how = "passed the automatic check and is approved" if auto else "has been approved"
         lines = [hi, "", f"Your Retain Bridge worksheet \"{title}\"{name} {how}. Students can open it now.", "",
-                 f"Student link to share: {PAGES}worksheet.html?id={sid}"]
+                 f"Student link to share: {student_link(sid, sheet.get('slug', ''))}"]
         if comment:
             lines += ["", f"Reviewer's note: {comment}"]
     else:
@@ -1027,10 +1082,12 @@ async def lw_save(request: Request):
     except ValueError:
         return _err("Add at least one complete question (with its answer) before saving.", 400)
     sid, key = _s(data.get("id"), 40), _s(data.get("key"), 80)
+    want = slugify(_s((data.get("sheet") or {}).get("slug"), 80))
     if sid:
         row = await _load(sid)
         if row is None or not _can_edit(row, key):
             return _err("You can't edit this worksheet from here.", 403)
+        sid = row["id"]
     sheet["check"] = await self_check(sheet)
     now, reviewer = _now(), False
     clean = sheet["check"] is not None and not sheet["check"]["flags"]
@@ -1042,6 +1099,8 @@ async def lw_save(request: Request):
             if row is None or not _can_edit(row, key):
                 return _err("You can't edit this worksheet from here.", 403)
             reviewer = bool(review_key()) and secrets.compare_digest(key, review_key())
+            old = row["slug"] or ""
+            sheet["slug"] = old if (not want and old) or want == old else await _free_slug(db, want or auto_slug(sheet), sid)
             auto = not reviewer and clean and approval_on() and auto_approve_on()
             if reviewer and json.loads(row["data"]).get("auto_at"):
                 sheet["auto_at"] = json.loads(row["data"])["auto_at"]
@@ -1049,17 +1108,18 @@ async def lw_save(request: Request):
                 sheet["auto_at"] = now
             status = row["status"] if reviewer else ("approved" if auto else "submitted")
             comment = row["comment"] if reviewer else ""
-            await db.execute("UPDATE lw_sheets SET data = ?, status = ?, comment = ?, updated_at = ? WHERE id = ?",
-                             (json.dumps(sheet, ensure_ascii=False), status, comment, now, sid))
+            await db.execute("UPDATE lw_sheets SET data = ?, status = ?, comment = ?, updated_at = ?, slug = ? WHERE id = ?",
+                             (json.dumps(sheet, ensure_ascii=False), status, comment, now, sheet["slug"], sid))
             key = row["edit_key"] if not reviewer else key
         else:
             auto = clean and approval_on() and auto_approve_on()
             if auto:
                 sheet["auto_at"] = now
             sid, key, status = new_id(), secrets.token_urlsafe(18), "approved" if auto else "submitted"
+            sheet["slug"] = await _free_slug(db, want or auto_slug(sheet), sid)
             await db.execute(
-                "INSERT INTO lw_sheets (id, edit_key, data, status, comment, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
-                (sid, key, json.dumps(sheet, ensure_ascii=False), status, "", now, now))
+                "INSERT INTO lw_sheets (id, edit_key, data, status, comment, created_at, updated_at, slug) VALUES (?,?,?,?,?,?,?,?)",
+                (sid, key, json.dumps(sheet, ensure_ascii=False), status, "", now, now, sheet["slug"]))
         await db.commit()
     finally:
         await db.close()
@@ -1069,7 +1129,8 @@ async def lw_save(request: Request):
     elif not reviewer and not auto:
         asyncio.create_task(_notify_reviewer(sheet, again=bool(data.get("id"))))
     return {"id": sid, "key": key, "status": status, "questions": len(sheet["questions"]),
-            "check": sheet["check"], "approval": approval_on(), "auto": auto}
+            "check": sheet["check"], "approval": approval_on(), "auto": auto,
+            "slug": sheet["slug"], "link": student_link(sid, sheet["slug"]), "edit": edit_link(sid, key)}
 
 
 @router.get("/api/lw/sheets/{sid}")
@@ -1077,12 +1138,14 @@ async def lw_get(sid: str, key: str = ""):
     row = await _load(sid)
     if row is None:
         return _err("This worksheet link is not valid.", 404)
+    sid = row["id"]
     sheet = json.loads(row["data"])
     if key:
         if not _can_edit(row, key):
             return _err("This edit link is not valid.", 403)
         return {"id": sid, "sheet": sheet, "status": row["status"], "comment": row["comment"],
-                "updated_at": row["updated_at"], "approval": approval_on()}
+                "updated_at": row["updated_at"], "approval": approval_on(),
+                "link": student_link(sid, row["slug"] or ""), "edit": edit_link(sid, key)}
     if not _open(row):
         return _err("This worksheet is still being checked. Please ask your teacher.", 423)
     return {"id": sid, "sheet": student_view(sheet, sid)}
@@ -1100,6 +1163,7 @@ async def lw_submit(sid: str, request: Request):
     row = await _load(sid)
     if row is None:
         return _err("This worksheet link is not valid.", 404)
+    sid = row["id"]
     preview = bool(data.get("key")) and _can_edit(row, _s(data.get("key"), 80))
     if not _open(row) and not preview:
         return _err("This worksheet is still being checked.", 423)
@@ -1140,6 +1204,7 @@ async def lw_check(sid: str, request: Request):
     row = await _load(sid)
     if row is None:
         return _err("This worksheet link is not valid.", 404)
+    sid = row["id"]
     preview = bool(data.get("key")) and _can_edit(row, _s(data.get("key"), 80))
     if not _open(row) and not preview:
         return _err("This worksheet is still being checked.", 423)
@@ -1196,6 +1261,7 @@ async def lw_results(sid: str, key: str = ""):
     row = await _load(sid)
     if row is None:
         return _err("This worksheet link is not valid.", 404)
+    sid = row["id"]
     if not _can_edit(row, key):
         return _err("This results link is not valid.", 403)
     db = await _db()
@@ -1219,6 +1285,7 @@ async def lw_delete(sid: str, request: Request):
     row = await _load(sid)
     if row is None:
         return _err("This worksheet was not found. It may already be deleted.", 404)
+    sid = row["id"]
     if not _can_edit(row, _s(data.get("key"), 80)):
         return _err("You can't delete this worksheet from here.", 403)
     db = await _db()
@@ -1252,6 +1319,7 @@ async def lw_review_list(key: str = ""):
         out.append({"id": r["id"], "status": r["status"], "comment": r["comment"], "attempts": r["n"],
                     "created_at": r["created_at"], "updated_at": r["updated_at"],
                     "questions": len(d.get("questions", [])), "check": d.get("check"), "auto_at": d.get("auto_at", ""),
+                    "link": student_link(r["id"], d.get("slug", "")),
                     **{k: d.get(k, "") for k in ("title", "grade", "subject", "topic", "teacher", "concept", "chapter", "email")}})
     return {"sheets": out}
 
@@ -1318,7 +1386,7 @@ def digest_mail(rows, now: datetime) -> tuple[str, str] | None:
     if auto:
         lines += [f"Approved automatically in the last 24 hours ({len(auto)}). Students can already open these;",
                   "glance through them and send back any that need changes:", *auto, ""]
-    lines.append(f"Your review page: {PAGES}worksheet-review.html?key={review_key()}")
+    lines.append(f"Your review page: {review_link()}")
     return subject, "\n".join(lines)
 
 

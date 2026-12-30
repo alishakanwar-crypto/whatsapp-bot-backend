@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.database import init_db
+from app.routes.lw_short import ShortHostMiddleware
 from app.routes import webhook, allowlist, messages, settings, bulk, agent_ws, agent_config, face, dashboard, trueface, gate, chairman_mood, staff_birthday, snapshot_audit, voice_agent, qp_ai, answer_check, live_worksheet
 from app.services.scheduler_service import start_scheduler, stop_scheduler
 
@@ -95,6 +96,7 @@ app.add_middleware(
 )
 
 app.add_middleware(LowercaseURLMiddleware)
+app.add_middleware(ShortHostMiddleware)
 
 app.include_router(webhook.router)
 app.include_router(allowlist.router)
