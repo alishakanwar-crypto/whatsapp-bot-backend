@@ -135,6 +135,12 @@ Marking already ignores capitals, quotes, extra punctuation, articles, plurals a
 slips, and accepts a full sentence containing the answer. In a fill/short "answer" list each item is
 a separate accepted answer (the teacher types them with " / " between). Never flag capitals, quotes
 or formatting of answers.
+Your knowledge stops at your training date, and worksheets often cover recent current affairs.
+Never call a fact about an event, award, summit, match or result from 2024 onwards wrong just
+because you do not know it, and never flag who currently holds an office (President, Vice-President,
+Prime Minister, Chief Justice, CEC, governors, chief ministers, ministers, heads of organisations or
+countries): these change after your training. Assume the teacher is right. Flag such a fact only if
+the worksheet contradicts itself.
 Do not flag style preferences or things that are fine.
 Write each issue for a busy teacher who is not technical: one or two short sentences in simple
 English, no jargon (never say "expand", "variants", "case", "string" or "type"). Say what to change
@@ -836,7 +842,7 @@ async def self_check(sheet: dict) -> dict | None:
         try:
             resp = await client.chat.completions.create(
                 model=model, temperature=0, response_format={"type": "json_object"},
-                messages=[{"role": "system", "content": CHECK_SYSTEM}, {"role": "user", "content": user}],
+                messages=[{"role": "system", "content": f"{CHECK_SYSTEM}\n\nToday's date: {_now()[:10]}."}, {"role": "user", "content": user}],
                 timeout=90,
             )
             out = json.loads(resp.choices[0].message.content or "{}")
