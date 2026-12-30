@@ -542,3 +542,17 @@ def test_daily_digest_lists_waiting_and_auto_approved():
     assert "Plants" in body and "Old" not in body and "Manual" not in body and "Back" not in body
     assert "worksheet-review.html?key=" in body
     assert lw.digest_mail(rows[3:], now) is None
+
+
+def test_teacher_deletes_worksheet_and_attempts(client):
+    r = client.post("/api/lw/sheets", json={"sheet": SHEET}).json()
+    sid, key = r["id"], r["key"]
+    client.post(f"/api/lw/sheets/{sid}/review", json={"key": "rev-key", "status": "approved"})
+    client.post(f"/api/lw/sheets/{sid}/submit", json={"student": "Riya", "cls": "6", "section": "A", "answers": {"0": 1}})
+    assert client.post(f"/api/lw/sheets/{sid}/delete", json={"key": "wrong"}).status_code == 403
+    assert client.post(f"/api/lw/sheets/{sid}/delete", json={"key": key}).json()["ok"]
+    assert client.get(f"/api/lw/sheets/{sid}").status_code == 404
+    assert client.post(f"/api/lw/sheets/{sid}/delete", json={"key": key}).status_code == 404
+    assert client.get("/api/lw/review", params={"key": "rev-key"}).json()["sheets"] == []
+    sid2 = client.post("/api/lw/sheets", json={"sheet": SHEET}).json()["id"]
+    assert client.post(f"/api/lw/sheets/{sid2}/delete", json={"key": "rev-key"}).json()["ok"]

@@ -1132,6 +1132,28 @@ async def lw_results(sid: str, key: str = ""):
     return out
 
 
+@router.post("/api/lw/sheets/{sid}/delete")
+async def lw_delete(sid: str, request: Request):
+    """The teacher (edit key) or the reviewer deletes a worksheet and its students' attempts."""
+    try:
+        data = await request.json()
+    except Exception:  # noqa: BLE001
+        return _err("Bad request.", 400)
+    row = await _load(sid)
+    if row is None:
+        return _err("This worksheet was not found. It may already be deleted.", 404)
+    if not _can_edit(row, _s(data.get("key"), 80)):
+        return _err("You can't delete this worksheet from here.", 403)
+    db = await _db()
+    try:
+        await db.execute("DELETE FROM lw_attempts WHERE sheet_id = ?", (sid,))
+        await db.execute("DELETE FROM lw_sheets WHERE id = ?", (sid,))
+        await db.commit()
+    finally:
+        await db.close()
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------- review
 
 @router.get("/api/lw/review")
