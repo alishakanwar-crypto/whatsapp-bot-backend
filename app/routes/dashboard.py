@@ -1118,6 +1118,13 @@ async def get_camera_status():
         await db.close()
 
 
+# How long camera health rows are kept. Only the newest row per camera is ever
+# read, so anything older is dead weight on the database volume.
+CAMERA_STATUS_LOG_RETENTION_DAYS = 2
+_CAMERA_STATUS_PRUNE_EVERY = 200
+_camera_status_reports_since_prune = 0
+
+
 @router.post("/cameras/status/report")
 async def report_camera_status(request: Request):
     """Receive camera status report from the campus agent."""
@@ -1150,6 +1157,17 @@ async def report_camera_status(request: Request):
                  failures, last_success, last_failure),
             )
             updated += 1
+
+        global _camera_status_reports_since_prune
+        _camera_status_reports_since_prune += 1
+        if _camera_status_reports_since_prune >= _CAMERA_STATUS_PRUNE_EVERY:
+            _camera_status_reports_since_prune = 0
+            await db.execute(
+                "DELETE FROM camera_status_log WHERE id NOT IN "
+                "(SELECT MAX(id) FROM camera_status_log GROUP BY camera_label) "
+                "AND created_at < datetime('now', ?)",
+                (f"-{CAMERA_STATUS_LOG_RETENTION_DAYS} days",),
+            )
 
         await db.commit()
         return {"status": "ok", "updated": updated}

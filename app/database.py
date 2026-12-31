@@ -869,6 +869,8 @@ async def init_db():
                 ON manual_review_queue (status, created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_camera_status_label
                 ON camera_status_log (camera_label);
+            CREATE INDEX IF NOT EXISTS idx_camera_status_created
+                ON camera_status_log (created_at);
             CREATE INDEX IF NOT EXISTS idx_notification_delivery_status
                 ON notification_delivery (status, created_at);
             CREATE INDEX IF NOT EXISTS idx_daily_summary_date
