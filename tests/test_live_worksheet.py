@@ -655,3 +655,38 @@ def test_short_host_serves_pages(monkeypatch):
     assert c.get("/api/ping", headers=h).json() == {"ok": True}
     assert c.get("/gk7", headers={"host": "ppis-whatsapp-bot.fly.dev"}).status_code == 404
     assert c.get("/gk7", headers={"host": "ppis-whatsapp-bot.fly.dev", "x-lw-host": "ppis-ws.fly.dev"}).text == "<html>worksheet.html"
+
+
+ALL_TYPES = {"title": "All types", "grade": "Grade 4", "subject": "Science", "teacher": "T", "email": "t@ppischool.in",
+             "questions": [
+                 {"type": "mcq", "q": "Red planet?", "options": ["Mars", "Venus"], "answer": 0, "why": "Iron oxide."},
+                 {"type": "tf", "q": "The Sun is a star.", "answer": True},
+                 {"type": "fill", "q": "Earth goes round the ___.", "answer": [["Sun"]]},
+                 {"type": "short", "q": "Closest planet?", "answer": "Mercury"},
+                 {"type": "match", "q": "Match.", "pairs": [["Earth", "Life"], ["Mars", "Red"]]},
+                 {"type": "multi", "q": "Gas giants?", "options": ["Jupiter", "Mars", "Saturn"], "answer": [0, 2]},
+                 {"type": "order", "q": "Order from the Sun.", "items": ["Mercury", "Venus", "Earth"]},
+                 {"type": "bank", "q": "The ___ is a star.", "answer": [["Sun"]], "extra": ["Moon"]},
+                 {"type": "sort", "q": "Sort.", "groups": [{"name": "Planet", "items": ["Mars"]}, {"name": "Star", "items": ["Sun"]}]},
+                 {"type": "cross", "q": "Solve.", "words": [{"word": "EARTH", "clue": "Home"}, {"word": "SUN", "clue": "Star"}]},
+                 {"type": "mcq", "q": "राम ने क्या पढ़ा?", "options": ["किताब", "अख़बार"], "answer": 0},
+             ]}
+
+
+def test_download_word_and_pdf_with_answer_key(client):
+    import io
+
+    import pymupdf
+    from docx import Document
+
+    r = client.post("/api/lw/sheets", json={"sheet": ALL_TYPES}).json()
+    sid, key = r["id"], r["key"]
+    assert client.get(f"/api/lw/sheets/{sid}/download", params={"key": "bad"}).status_code == 403
+    w = client.get(f"/api/lw/sheets/{sid}/download", params={"key": key, "fmt": "docx"})
+    assert w.status_code == 200 and "attachment" in w.headers["content-disposition"]
+    text = "\n".join(p.text for p in Document(io.BytesIO(w.content)).paragraphs)
+    assert "Q11." in text and "All types – Answer Key" in text and "(a) Mars" in text and "Iron oxide." in text
+    p = client.get(f"/api/lw/sheets/{sid}/download", params={"key": "rev-key", "fmt": "pdf"})
+    assert p.status_code == 200 and p.headers["content-type"] == "application/pdf"
+    pdf = "".join(pg.get_text() for pg in pymupdf.open(stream=p.content, filetype="pdf")).replace("\xa0", " ")
+    assert "All types – Answer Key" in pdf and "1 Across: SUN" in pdf and "(a) Mars" in pdf

@@ -25,10 +25,10 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from app.database import get_db
-from app.services import lw_import
+from app.services import lw_export, lw_import
 
 logger = logging.getLogger("live_worksheet")
 router = APIRouter()
@@ -1150,6 +1150,28 @@ async def lw_get(sid: str, key: str = ""):
     if not _open(row):
         return _err("This worksheet is still being checked. Please ask your teacher.", 423)
     return {"id": sid, "sheet": student_view(sheet, sid)}
+
+
+@router.get("/api/lw/sheets/{sid}/download")
+async def lw_download(sid: str, key: str = "", fmt: str = "docx"):
+    row = await _load(sid)
+    if row is None:
+        return _err("This worksheet link is not valid.", 404)
+    if not _can_edit(row, key):
+        return _err("This edit link is not valid.", 403)
+    sheet = json.loads(row["data"])
+    view = student_view(sheet, row["id"])
+    name = (slugify(sheet.get("title") or "", 60) or row["slug"] or row["id"]) + "-worksheet"
+    try:
+        if fmt == "pdf":
+            body, mime, ext = await asyncio.to_thread(lw_export.to_pdf, sheet, view), "application/pdf", "pdf"
+        else:
+            body = await asyncio.to_thread(lw_export.to_docx, sheet, view)
+            mime, ext = "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"
+    except Exception:
+        logger.exception("lw download failed for %s", row["id"])
+        return _err("Could not make the file. Please try again.", 500)
+    return Response(body, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{name}.{ext}"'})
 
 
 @router.post("/api/lw/sheets/{sid}/submit")
